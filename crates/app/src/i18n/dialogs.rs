@@ -43,14 +43,25 @@ super::strings! {
     delete_category_title: "Delete category?", "¿Eliminar categoría?";
     delete_list_title: "Delete list?", "¿Eliminar lista?";
     delete: "Delete", "Eliminar";
-    delete_keeps: "Channels that are in no other list are removed. Videos you marked (watched, hidden or watch later) are kept.", "Se quitan los canales que no estén en ninguna otra lista. Los videos que marcaste (vistos, ocultos o para ver más tarde) se conservan.";
+    delete_keeps: "Channels that are in no other list and are not favorites are removed. Videos you marked (watched, hidden, watch later or favorite) or tagged are kept.", "Se quitan los canales que no estén en ninguna otra lista ni sean favoritos. Los videos que marcaste (vistos, ocultos, para ver más tarde o favoritos) o etiquetaste se conservan.";
+
+    edit_tags_title: "Tags", "Etiquetas";
+    tag_input_label: "Add tags", "Añadir etiquetas";
+    tag_placeholder: "For example, rust, tutorial", "Por ejemplo, rust, tutorial";
+    tag_hint: "Separate several tags with commas. Press Enter to add them.", "Separa varias etiquetas con comas. Pulsa Intro para añadirlas.";
+    tags_in_use: "Your tags", "Tus etiquetas";
+    no_tags_yet: "No tags yet", "Sin etiquetas";
+    rename_tag_title: "Rename tag", "Cambiar nombre de la etiqueta";
+    duplicate_tag: "There is already a tag with this name.", "Ya existe una etiqueta con este nombre.";
+    delete_tag_title: "Delete tag?", "¿Eliminar etiqueta?";
 
     edit_lists_title: "Lists for this channel", "Listas de este canal";
     no_lists_yet: "There are no lists yet. Create one first.", "Aún no hay listas. Crea una primero.";
-    leaves_every_list: "With no list checked the channel is removed. Videos you marked are kept.", "Sin ninguna lista marcada, el canal se quita. Los videos que marcaste se conservan.";
+    leaves_every_list: "With no list checked the channel is removed. Videos you marked or tagged are kept.", "Sin ninguna lista marcada, el canal se quita. Los videos que marcaste o etiquetaste se conservan.";
+    leaves_every_list_favorite: "With no list checked the channel stays in Favorite channels.", "Sin ninguna lista marcada, el canal sigue en Canales favoritos.";
 
     clear_history_title: "Clear watched history?", "¿Borrar el historial de vistos?";
-    clear_history_body: "Every watched mark is forgotten. Hidden and watch later marks are kept.", "Se olvidan todas las marcas de visto. Las marcas de oculto y ver más tarde se conservan.";
+    clear_history_body: "Every watched mark is forgotten. Your other marks, favorites and tags are kept.", "Se olvidan todas las marcas de visto. Tus demás marcas, favoritos y etiquetas se conservan.";
     clear: "Clear history", "Borrar historial";
 
     settings_title: "Settings", "Ajustes";
@@ -70,7 +81,7 @@ super::strings! {
     test_and_save: "Test and save", "Probar y guardar";
     remove_key: "Remove key", "Quitar clave";
     data: "Your data", "Tus datos";
-    data_hint: "A full backup includes your lists and the videos you marked.", "Una copia completa incluye tus listas y los videos que marcaste.";
+    data_hint: "A full backup includes your lists, favorites, tags and the videos you marked.", "Una copia completa incluye tus listas, favoritos, etiquetas y los videos que marcaste.";
     back_up: "Back up…", "Hacer copia…";
     restore: "Restore…", "Restaurar…";
     updates: "Updates", "Actualizaciones";
@@ -128,6 +139,20 @@ impl Lang {
             (Self::En, _) => format!("Deletes the category “{name}” and its {lists} lists."),
             (Self::Es, 1) => format!("Se elimina la categoría «{name}» y su lista."),
             (Self::Es, _) => format!("Se elimina la categoría «{name}» y sus {lists} listas."),
+        }
+    }
+
+    pub fn remove_tag(self, name: &str) -> String {
+        match self {
+            Self::En => format!("Remove the tag {name}"),
+            Self::Es => format!("Quitar la etiqueta {name}"),
+        }
+    }
+
+    pub fn delete_tag_body(self, name: &str) -> String {
+        match self {
+            Self::En => format!("Removes the tag “{name}” from every channel and video."),
+            Self::Es => format!("Se quita la etiqueta «{name}» de todos los canales y videos."),
         }
     }
 

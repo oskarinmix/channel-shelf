@@ -138,7 +138,7 @@ impl Render for StartupError {
 #[cfg(all(test, feature = "driver"))]
 mod driver_fixture {
     use super::{DATABASE_FILE, PathBuf, Store};
-    use channel_shelf_core::{ChannelInfo, VideoInfo, VideoKind, now, store::Origin};
+    use channel_shelf_core::{ChannelInfo, TagTarget, VideoInfo, VideoKind, now, store::Origin};
 
     #[test]
     #[ignore = "writes a fresh library for manual driver checks"]
@@ -152,7 +152,7 @@ mod driver_fixture {
         let learning = store.create_category("Learning").unwrap();
         let science = store.create_list(learning, "Science and ideas").unwrap();
         let coding = store.create_list(learning, "Programming").unwrap();
-        store.create_list(learning, "Reading list").unwrap();
+        let reading = store.create_list(learning, "Reading list").unwrap();
         let interests = store.create_category("Interests").unwrap();
         let nature = store.create_list(interests, "Wildlife").unwrap();
         let now = now();
@@ -168,11 +168,17 @@ mod driver_fixture {
                 "The power of vulnerability and what it means to show up even when the outcome is uncertain",
                 VideoKind::Live,
             ),
+            (
+                "x0300000000",
+                "Watching the Perseids from a rooftop",
+                VideoKind::Video,
+            ),
         ];
         for (index, (list, title)) in [
             (science, "Open Lecture Notes"),
             (nature, "Field Notes"),
             (coding, "Systems Workshop"),
+            (reading, "Night Sky Diary"),
         ]
         .into_iter()
         .enumerate()
@@ -214,5 +220,30 @@ mod driver_fixture {
         }
         store.set_watched(samples[0].0, true, now).unwrap();
         store.set_later(samples[1].0, true, now).unwrap();
+
+        let channel = |index: usize| format!("UC{index:022}");
+        for favorite in [0, 3] {
+            store
+                .set_favorite_channel(&channel(favorite), true, now)
+                .unwrap();
+        }
+        // A favourite that is in no list is still followed.
+        store.set_channel_lists(&channel(3), &[]).unwrap();
+        for video in [samples[0].0, samples[2].0] {
+            store.set_favorite_video(video, true, now).unwrap();
+        }
+        let tags: [(TagTarget, &[&str]); 4] = [
+            (
+                TagTarget::Channel(channel(0)),
+                &["lectures", "Ciencia ficción"],
+            ),
+            (TagTarget::Channel(channel(3)), &["astronomy"]),
+            (TagTarget::Video(samples[1].0.into()), &["classics"]),
+            (TagTarget::Video(samples[2].0.into()), &["Ciencia ficción"]),
+        ];
+        for (target, names) in tags {
+            let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+            store.set_tags(&target, &names).unwrap();
+        }
     }
 }

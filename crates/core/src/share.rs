@@ -23,9 +23,9 @@ pub enum ExportScope {
 pub struct ImportSummary {
     pub categories: usize,
     pub lists: usize,
-    /// Channels that are new or were added to another list.
+    /// Channels created, added to a list, or given a missing favourite or tag, each counted once.
     pub channels: usize,
-    /// Videos whose watched, hidden or watch-later marks were restored.
+    /// Videos given any missing mark or tag, each counted once.
     pub videos: usize,
 }
 
@@ -45,6 +45,8 @@ struct Document {
     categories: Vec<CategoryRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     videos: Option<Records<VideoRecord>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channels: Option<Records<BackupChannelRecord>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,6 +70,20 @@ struct ChannelRecord {
 }
 
 #[derive(Serialize, Deserialize)]
+struct BackupChannelRecord {
+    #[serde(flatten)]
+    channel: ChannelRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    favorite_at: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "tag_names",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    tags: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct VideoRecord {
     id: String,
     title: String,
@@ -88,6 +104,14 @@ struct VideoRecord {
     hidden_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     later_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    favorite_at: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "tag_names",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    tags: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -103,6 +127,54 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Records<T> {
                 .filter_map(|row| serde_json::from_value(row).ok())
                 .collect(),
         ))
+    }
+}
+
+fn tag_names<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    let Value::Array(tags) = Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    Ok(tags
+        .into_iter()
+        .filter_map(|tag| match tag {
+            Value::String(name) => Some(name),
+            _ => None,
+        })
+        .collect())
+}
+
+impl From<Channel> for BackupChannelRecord {
+    fn from(channel: Channel) -> Self {
+        Self {
+            channel: ChannelRecord {
+                id: channel.id,
+                title: channel.title,
+                handle: channel.handle,
+            },
+            favorite_at: channel.favorite_at,
+            tags: channel.tags,
+        }
+    }
+}
+
+impl BackupChannelRecord {
+    fn into_marked_channel(self) -> Option<Channel> {
+        if !is_channel_id(&self.channel.id)
+            || self.favorite_at.is_some_and(|at| !valid_timestamp(at))
+            || (self.favorite_at.is_none() && self.tags.is_empty())
+        {
+            return None;
+        }
+        Some(Channel {
+            id: self.channel.id,
+            title: self.channel.title,
+            handle: self.channel.handle,
+            avatar_url: None,
+            favorite_at: self.favorite_at,
+            tags: self.tags,
+        })
     }
 }
 
@@ -146,6 +218,8 @@ impl From<Video> for VideoRecord {
             watched_at: video.watched_at,
             hidden_at: video.hidden_at,
             later_at: video.later_at,
+            favorite_at: video.favorite_at,
+            tags: video.tags,
         }
     }
 }
@@ -158,11 +232,16 @@ impl VideoRecord {
             "live" => VideoKind::Live,
             _ => return None,
         };
-        let marks = [self.watched_at, self.hidden_at, self.later_at];
+        let marks = [
+            self.watched_at,
+            self.hidden_at,
+            self.later_at,
+            self.favorite_at,
+        ];
         if !is_video_id(&self.id)
             || !is_channel_id(&self.channel_id)
             || !valid_timestamp(self.published_at)
-            || marks.iter().all(Option::is_none)
+            || (marks.iter().all(Option::is_none) && self.tags.is_empty())
             || !marks.into_iter().flatten().all(valid_timestamp)
         {
             return None;
@@ -182,6 +261,9 @@ impl VideoRecord {
             watched_at: self.watched_at,
             hidden_at: self.hidden_at,
             later_at: self.later_at,
+            favorite_at: self.favorite_at,
+            tags: self.tags,
+            channel_tags: Vec::new(),
         })
     }
 }
@@ -190,7 +272,11 @@ fn valid_timestamp(seconds: i64) -> bool {
     seconds >= 0 && jiff::Timestamp::from_second(seconds).is_ok()
 }
 
-fn encode(categories: Vec<Category>, videos: Option<Vec<Video>>) -> Result<String> {
+fn encode(
+    categories: Vec<Category>,
+    videos: Option<Vec<Video>>,
+    channels: Option<Vec<Channel>>,
+) -> Result<String> {
     let document = Document {
         format: FORMAT.to_owned(),
         version: VERSION,
@@ -201,11 +287,19 @@ fn encode(categories: Vec<Category>, videos: Option<Vec<Video>>) -> Result<Strin
         },
         categories: categories.into_iter().map(CategoryRecord::from).collect(),
         videos: videos.map(|videos| Records(videos.into_iter().map(VideoRecord::from).collect())),
+        channels: channels.map(|channels| {
+            Records(
+                channels
+                    .into_iter()
+                    .map(BackupChannelRecord::from)
+                    .collect(),
+            )
+        }),
     };
     serde_json::to_string_pretty(&document).map_err(|error| Error::Format(error.to_string()))
 }
 
-/// Categories, lists and channels only: no activity, no settings.
+/// The category and list structure with its channel memberships.
 pub fn export(store: &Store, scope: &ExportScope) -> Result<String> {
     let mut categories = store.library()?;
     match *scope {
@@ -219,13 +313,14 @@ pub fn export(store: &Store, scope: &ExportScope) -> Result<String> {
     if categories.is_empty() && *scope != ExportScope::All {
         return Err(Error::NotFound);
     }
-    encode(categories, None)
+    encode(categories, None, None)
 }
 
-/// Everything `export` writes plus marked videos. Never the API key.
+/// The library, marked videos, and channel favourites and tags.
 pub fn backup(store: &Store) -> Result<String> {
-    let (categories, videos) = store.backup_data()?;
-    encode(categories, Some(videos))
+    let (categories, videos, channels) = store.backup_data()?;
+    let channels = (!channels.is_empty()).then_some(channels);
+    encode(categories, Some(videos), channels)
 }
 
 /// Merges an export or a backup in one transaction, without duplicates.
@@ -244,6 +339,7 @@ pub fn import(store: &Store, json: &str) -> Result<ImportSummary> {
         // A list import cannot change activity even if the file contains extra fields.
         if let Value::Object(fields) = &mut value {
             fields.remove("videos");
+            fields.remove("channels");
         }
     }
     let document: Document = serde_json::from_value(value).map_err(|_| Error::NotAnExport)?;
@@ -251,6 +347,12 @@ pub fn import(store: &Store, json: &str) -> Result<ImportSummary> {
         ExportType::Lists => Records(Vec::new()),
         ExportType::Backup => document.videos.ok_or(Error::NotAnExport)?,
     };
+    let channels = document
+        .channels
+        .into_iter()
+        .flat_map(|records| records.0)
+        .filter_map(BackupChannelRecord::into_marked_channel)
+        .collect::<Vec<_>>();
 
     store.write(|connection| {
         let mut summary = ImportSummary::default();
@@ -276,6 +378,16 @@ pub fn import(store: &Store, json: &str) -> Result<ImportSummary> {
                 }
             }
         }
+        let mut created_from_records = HashSet::new();
+        for channel in &channels {
+            let (created, favorite_restored) = Store::restore_channel(connection, channel)?;
+            if created {
+                created_from_records.insert(channel.id.as_str());
+            }
+            if favorite_restored {
+                added.insert(channel.id.clone());
+            }
+        }
         let mut restored_ids = HashSet::new();
         for video in videos
             .0
@@ -288,6 +400,22 @@ pub fn import(store: &Store, json: &str) -> Result<ImportSummary> {
             }
             if marks_restored {
                 restored_ids.insert(video.id);
+            }
+        }
+        // Give marked videos a chance to retain their channel before restoring its tags.
+        let mut discarded = HashSet::new();
+        for id in created_from_records {
+            if Store::discard_orphan_channel(connection, id)? {
+                discarded.insert(id);
+            } else {
+                added.insert(id.to_owned());
+            }
+        }
+        for channel in &channels {
+            if !discarded.contains(channel.id.as_str())
+                && Store::restore_channel_tags(connection, channel)?
+            {
+                added.insert(channel.id.clone());
             }
         }
         summary.channels = added.len();
@@ -373,8 +501,8 @@ mod tests {
             .to_string()
     }
 
-    fn backup_file(videos: Value) -> String {
-        json!({ "format": FORMAT, "version": VERSION, "type": "backup", "categories": [], "videos": videos }).to_string()
+    fn backup_file(videos: Value) -> Value {
+        json!({ "format": FORMAT, "version": VERSION, "type": "backup", "categories": [], "videos": videos })
     }
 
     fn marked_video(id: &str, channel: &str) -> Value {
@@ -394,8 +522,19 @@ mod tests {
         store.create_list(first, "Other").unwrap();
         store.create_list(second, "Elsewhere").unwrap();
         add_channel(&store, list, A);
+        add_channel(&store, list, B);
         add_video(&store, A, V);
         store.set_watched(V, true, NOW).unwrap();
+        store.set_favorite_channel(A, true, NOW).unwrap();
+        store.set_favorite_channel(B, true, NOW).unwrap();
+        store.set_favorite_video(V, true, NOW).unwrap();
+        store
+            .set_tags(&TagTarget::Channel(A.into()), &["Channel tag".into()])
+            .unwrap();
+        store
+            .set_tags(&TagTarget::Video(V.into()), &["Video tag".into()])
+            .unwrap();
+        store.remove_channel(list, B).unwrap();
         store
             .set_setting("api_key", Some("test-key-should-not-be-exported"))
             .unwrap();
@@ -421,6 +560,8 @@ mod tests {
         );
         let all: Value = serde_json::from_str(&export(&store, &ExportScope::All).unwrap()).unwrap();
         assert_eq!(all["categories"].as_array().unwrap().len(), 2);
+        assert!(all.get("channels").is_none());
+        assert!(all.get("videos").is_none());
         assert!(matches!(
             export(&store, &ExportScope::List(999)),
             Err(Error::NotFound)
@@ -429,6 +570,52 @@ mod tests {
             export(&store, &ExportScope::Category(999)),
             Err(Error::NotFound)
         ));
+    }
+
+    #[test]
+    fn list_imports_ignore_personal_fields_even_when_malformed() {
+        let store = Store::open_in_memory().unwrap();
+        let mut lists = json!({
+            "format": FORMAT, "version": VERSION, "type": "lists", "categories": [
+                { "name": "First", "lists": [{ "name": "List", "channels": [
+                    { "id": A, "title": "Listed", "favorite_at": NOW, "tags": ["Nested"] }
+                ] }] }
+            ],
+            "channels": [
+                { "id": A, "title": "Listed", "favorite_at": NOW, "tags": ["Listed tag"] },
+                { "id": B, "title": "Unlisted", "favorite_at": NOW, "tags": ["Unlisted tag"] }
+            ],
+            "videos": [marked_video(V, A)]
+        });
+        lists["videos"][0]["favorite_at"] = json!(NOW);
+        lists["videos"][0]["tags"] = json!(["Video tag"]);
+        assert_eq!(
+            import(&store, &lists.to_string()).unwrap(),
+            ImportSummary {
+                categories: 1,
+                lists: 1,
+                channels: 1,
+                videos: 0,
+            }
+        );
+        add_video(&store, A, V);
+        store.set_favorite_video(V, true, NOW - 5).unwrap();
+        let before = backup(&store).unwrap();
+        assert_eq!(
+            import(&store, &lists.to_string()).unwrap(),
+            ImportSummary::default()
+        );
+        lists["channels"] = json!("not an array");
+        lists["videos"] = json!({ "not": "an array" });
+        assert_eq!(
+            import(&store, &lists.to_string()).unwrap(),
+            ImportSummary::default()
+        );
+        assert_eq!(backup(&store).unwrap(), before);
+        assert!(matches!(store.channel_sync(B), Err(Error::NotFound)));
+        let library = store.library().unwrap();
+        assert_eq!(library[0].lists[0].channels[0].favorite_at, None);
+        assert!(store.tags().unwrap().is_empty());
     }
 
     #[test]
@@ -456,6 +643,7 @@ mod tests {
         assert!(!file.contains("settings"));
         let value: Value = serde_json::from_str(&file).unwrap();
         assert_eq!(value["type"], "backup");
+        assert!(value.get("channels").is_none());
         assert_eq!(
             value["videos"],
             json!([{
@@ -501,6 +689,76 @@ mod tests {
     }
 
     #[test]
+    fn backup_round_trips_favourites_and_tags_outside_lists() {
+        let source = Store::open_in_memory().unwrap();
+        let category = source.create_category("First").unwrap();
+        let list = source.create_list(category, "Library").unwrap();
+        add_channel(&source, list, A);
+        add_channel(&source, list, B);
+        add_video(&source, B, V);
+        add_video(&source, B, W);
+        source.set_favorite_channel(A, true, NOW - 20).unwrap();
+        source.set_favorite_video(V, true, NOW - 10).unwrap();
+        source
+            .set_tags(&TagTarget::Channel(B.into()), &["Channel tag".into()])
+            .unwrap();
+        source
+            .set_tags(&TagTarget::Video(W.into()), &["Video tag".into()])
+            .unwrap();
+        source.remove_channel(list, A).unwrap();
+        source.remove_channel(list, B).unwrap();
+
+        let file = backup(&source).unwrap();
+        let value: Value = serde_json::from_str(&file).unwrap();
+        assert_eq!(value["version"], 1);
+        assert_eq!(
+            value["channels"],
+            json!([
+                { "id": A, "title": format!("Channel {A}"), "handle": "@example", "favorite_at": NOW - 20 },
+                { "id": B, "title": format!("Channel {B}"), "handle": "@example", "tags": ["Channel tag"] }
+            ])
+        );
+        assert_eq!(value["videos"][0]["favorite_at"], NOW - 10);
+        assert!(value["videos"][0].get("tags").is_none());
+        assert_eq!(value["videos"][1]["tags"], json!(["Video tag"]));
+        assert!(value["videos"][1].get("favorite_at").is_none());
+        assert!(value["videos"][1].get("channel_tags").is_none());
+
+        let dest = Store::open_in_memory().unwrap();
+        assert_eq!(
+            import(&dest, &file).unwrap(),
+            ImportSummary {
+                categories: 1,
+                lists: 1,
+                channels: 2,
+                videos: 2,
+            }
+        );
+        assert_eq!(import(&dest, &file).unwrap(), ImportSummary::default());
+        assert_eq!(backup(&dest).unwrap(), file);
+        let library = dest.library().unwrap();
+        assert!(library[0].lists[0].channels.is_empty());
+        dest.delete_list(library[0].lists[0].id).unwrap();
+        let favorites = dest.channels_in(&Scope::FavoriteChannels).unwrap();
+        assert_eq!(favorites[0].id, A);
+        assert_eq!(favorites[0].favorite_at, Some(NOW - 20));
+        let favorites = dest
+            .feed(&FeedQuery::new(Scope::FavoriteVideos), NOW)
+            .unwrap();
+        assert_eq!(favorites[0].id, V);
+        assert_eq!(favorites[0].favorite_at, Some(NOW - 10));
+        assert_eq!(favorites[0].channel_tags, ["Channel tag"]);
+        let tags = dest.tags().unwrap();
+        let tag = tags.iter().find(|tag| tag.name == "Video tag").unwrap();
+        let videos = dest.feed(&FeedQuery::new(Scope::Tag(tag.id)), NOW).unwrap();
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].id, W);
+        assert_eq!(videos[0].tags, ["Video tag"]);
+        assert_eq!(videos[0].channel_tags, ["Channel tag"]);
+        assert_eq!(videos[0].favorite_at, None);
+    }
+
+    #[test]
     fn a_known_channel_joining_a_known_list_counts_as_new() {
         let store = Store::open_in_memory().unwrap();
         let category = store.create_category("C").unwrap();
@@ -521,7 +779,7 @@ mod tests {
             let store = Store::open_in_memory().unwrap();
             let mut video = marked_video(V, A);
             video["views_at"] = json!(views_at);
-            import(&store, &backup_file(json!([video]))).unwrap();
+            import(&store, &backup_file(json!([video])).to_string()).unwrap();
             let videos = store.feed(&FeedQuery::new(Scope::Watched), NOW).unwrap();
             assert_eq!(videos[0].views, expected);
         }
@@ -570,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn imports_keep_existing_marks_and_count_only_newly_restored_marks_once_per_video() {
+    fn imports_merge_marks_and_tags_and_count_each_channel_and_video_once() {
         let store = Store::open_in_memory().unwrap();
         let category = store.create_category("First").unwrap();
         let list = store.create_list(category, "List").unwrap();
@@ -578,15 +836,37 @@ mod tests {
         add_video(&store, A, V);
         store.set_watched(V, true, NOW - 10).unwrap();
         store.set_hidden(V, true, NOW - 9).unwrap();
+        store.set_favorite_channel(A, true, NOW - 8).unwrap();
+        store.set_favorite_video(V, true, NOW - 7).unwrap();
+        store
+            .set_tags(
+                &TagTarget::Channel(A.into()),
+                &["Café".into(), "Keep channel".into()],
+            )
+            .unwrap();
+        store
+            .set_tags(
+                &TagTarget::Video(V.into()),
+                &["Café".into(), "Keep video".into()],
+            )
+            .unwrap();
 
         let mut first = marked_video(V, A);
         first["hidden_at"] = Value::Null;
         first["later_at"] = Value::Null;
-        let second = marked_video(V, A);
-        let file = backup_file(json!([first, second]));
+        first["tags"] = json!(["#CAFE", "Add video"]);
+        let mut second = marked_video(V, A);
+        second["favorite_at"] = json!(NOW - 60);
+        let mut file = backup_file(json!([first, second]));
+        file["channels"] = json!([
+            { "id": A, "title": "Backup channel", "favorite_at": NOW - 90, "tags": ["#CAFE", "Add channel"] },
+            { "id": A, "title": "Backup channel", "tags": ["Another channel tag"] }
+        ]);
+        let file = file.to_string();
         assert_eq!(
             import(&store, &file).unwrap(),
             ImportSummary {
+                channels: 1,
                 videos: 1,
                 ..ImportSummary::default()
             }
@@ -596,7 +876,16 @@ mod tests {
         assert_eq!(videos[0].watched_at, Some(NOW - 10));
         assert_eq!(videos[0].hidden_at, Some(NOW - 9));
         assert_eq!(videos[0].later_at, Some(NOW - 30));
+        assert_eq!(videos[0].favorite_at, Some(NOW - 7));
+        assert_eq!(videos[0].tags, ["Add video", "Café", "Keep video"]);
         assert_eq!(videos[0].title, "Stored title");
+        let library = store.library().unwrap();
+        let channel = &library[0].lists[0].channels[0];
+        assert_eq!(channel.favorite_at, Some(NOW - 8));
+        assert_eq!(
+            channel.tags,
+            ["Add channel", "Another channel tag", "Café", "Keep channel"]
+        );
     }
 
     #[test]
@@ -614,6 +903,8 @@ mod tests {
         unmarked["watched_at"] = Value::Null;
         unmarked["hidden_at"] = Value::Null;
         unmarked["later_at"] = Value::Null;
+        let mut wrong_owner = marked_video(V, C);
+        wrong_owner["tags"] = json!(["Wrong owner"]);
         let file = backup_file(json!([
             marked_video(V, "invalid"),
             marked_video("invalid", C),
@@ -623,9 +914,10 @@ mod tests {
             bad_kind,
             unmarked,
             marked_video(V, A),
-            marked_video(V, C),
+            wrong_owner,
             marked_video(W, B)
-        ]));
+        ]))
+        .to_string();
         assert_eq!(
             import(&store, &file).unwrap(),
             ImportSummary {
@@ -635,6 +927,7 @@ mod tests {
             }
         );
         assert!(matches!(store.channel_sync(C), Err(Error::NotFound)));
+        assert!(store.tags().unwrap().is_empty());
         let videos = store.feed(&FeedQuery::new(Scope::Watched), NOW).unwrap();
         assert_eq!(
             videos
@@ -642,6 +935,63 @@ mod tests {
                 .map(|video| video.channel_id.as_str())
                 .collect::<Vec<_>>(),
             [A, B]
+        );
+    }
+
+    #[test]
+    fn backup_skips_bad_channel_rows_bad_tags_and_orphans() {
+        const D: &str = "UCdddddddddddddddddddddd";
+        const E: &str = "UCeeeeeeeeeeeeeeeeeeeeee";
+        let store = Store::open_in_memory().unwrap();
+        let mut video = marked_video(V, A);
+        video["tags"] = json!([null, 3, [], { "name": "Malformed" }, " # ", "Working video tag"]);
+        let mut malformed_tags = marked_video(W, A);
+        malformed_tags["tags"] = json!({ "name": "Not an array" });
+        let invalid_tag_only_video = json!({
+            "id": "ddddddddddd", "title": "No valid tags", "channel_id": D,
+            "channel_title": "Invalid tag only", "published_at": NOW, "kind": "video",
+            "tags": ["   ", " # ", null]
+        });
+        let mut negative_favorite = marked_video("eeeeeeeeeee", E);
+        negative_favorite["favorite_at"] = json!(-1);
+        let mut file = backup_file(json!([
+            video,
+            malformed_tags,
+            invalid_tag_only_video,
+            negative_favorite
+        ]));
+        file["channels"] = json!([
+            null,
+            { "id": "invalid", "title": "Bad ID", "favorite_at": NOW },
+            { "id": B, "title": [], "favorite_at": NOW },
+            { "id": B, "title": "Wrong timestamp type", "favorite_at": "bad" },
+            { "id": B, "title": "Negative timestamp", "favorite_at": -1 },
+            { "id": B, "title": "Out of range", "favorite_at": i64::MAX },
+            { "id": C, "title": "Orphan", "tags": ["Nobody uses this"] },
+            { "id": A, "title": "Tagged channel", "tags": ["Working channel tag", {}, " "] }
+        ]);
+        let file = file.to_string();
+        assert_eq!(
+            import(&store, &file).unwrap(),
+            ImportSummary {
+                channels: 1,
+                videos: 2,
+                ..ImportSummary::default()
+            }
+        );
+        assert_eq!(import(&store, &file).unwrap(), ImportSummary::default());
+        for id in [B, C, D, E] {
+            assert!(matches!(store.channel_sync(id), Err(Error::NotFound)));
+        }
+        let tags = store.tags().unwrap();
+        assert_eq!(tags.len(), 2);
+        assert_eq!(
+            (&*tags[0].name, tags[0].channels, tags[0].videos),
+            ("Working channel tag", 1, 0)
+        );
+        assert_eq!(
+            (&*tags[1].name, tags[1].channels, tags[1].videos),
+            ("Working video tag", 0, 1)
         );
     }
 

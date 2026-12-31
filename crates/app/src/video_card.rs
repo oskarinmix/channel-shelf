@@ -1,7 +1,8 @@
 use crate::{
-    brand, format, i18n::Lang, images::LruImageCache, motion, shell::Shell, state::AppState,
+    brand, dialogs, format, i18n::Lang, images::LruImageCache, motion, shell::Shell,
+    state::AppState,
 };
-use channel_shelf_core::{Scope, Video, VideoKind, is_video_id};
+use channel_shelf_core::{Scope, TagTarget, Video, VideoKind, is_video_id};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -76,6 +77,7 @@ pub fn card(video: &Video, grid: &Grid, window: &mut Window, cx: &mut App) -> An
     });
     let title = video.title.split_whitespace().collect::<Vec<_>>().join(" ");
     let title_tooltip = title.clone();
+    let favorite = video.favorite_at.is_some();
     let thumbnail = div()
         .relative()
         .w_full()
@@ -187,7 +189,7 @@ pub fn card(video: &Video, grid: &Grid, window: &mut Window, cx: &mut App) -> An
                         .text_color(theme.muted_foreground)
                         .text_size(px(12.))
                         .line_height(px(17.))
-                        .child(div().truncate().child(video.channel_title.clone()))
+                        .child(channel_line(video, theme.link))
                         .child(
                             div()
                                 .id("video-metadata")
@@ -222,6 +224,17 @@ pub fn card(video: &Video, grid: &Grid, window: &mut Window, cx: &mut App) -> An
                         .child(actions.quick_button("toggle-later", VideoAction::Later, cx))
                         .child(actions.quick_button("toggle-hidden", VideoAction::Hidden, cx)),
                 )
+                // Outside that group so that a favourite keeps its star
+                // without hover. Last, so that it leaves no gap before the menu.
+                .child(
+                    actions
+                        .quick_button("toggle-favorite", VideoAction::Favorite, cx)
+                        .when(!favorite, |star| {
+                            star.invisible()
+                                .group_hover("video-card", |style| style.visible())
+                                .opacity(hover)
+                        }),
+                )
                 .child(on_picture(
                     Button::new("video-actions")
                         .small()
@@ -229,15 +242,43 @@ pub fn card(video: &Video, grid: &Grid, window: &mut Window, cx: &mut App) -> An
                         .icon(IconName::Ellipsis)
                         .accessibility_label(lang.video_actions())
                         .tooltip(lang.video_actions())
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                            more_actions.menu(menu)
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                            more_actions.menu(menu, cx)
                         }),
                     cx,
                 )),
         )
-        .context_menu(move |menu, _, _| menu_actions.menu(menu))
+        .context_menu(move |menu, _, cx| menu_actions.menu(menu, cx))
         .occlude(true)
         .into_any_element()
+}
+
+/// The channel name and the video's tags, on the one line the card's fixed
+/// height has for them.
+fn channel_line(video: &Video, tag_color: Hsla) -> Div {
+    let line = div().h_flex().gap(px(6.)).child(
+        div()
+            .min_w_0()
+            .truncate()
+            .child(video.channel_title.clone()),
+    );
+    if video.tags.is_empty() {
+        return line;
+    }
+    let names: Vec<String> = video.tags.iter().map(|tag| format!("#{tag}")).collect();
+    let all = SharedString::from(names.join("\n"));
+    line.child(
+        div()
+            .id("video-tags")
+            .test_support()
+            // Capped so long tags cannot squeeze out the channel name.
+            .flex_shrink_0()
+            .max_w(relative(0.45))
+            .truncate()
+            .text_color(tag_color)
+            .tooltip(move |window, cx| Tooltip::new(all.clone()).max_w(px(420.)).build(window, cx))
+            .child(names.join(" ")),
+    )
 }
 
 /// Dark in both themes: it sits on a picture.
@@ -275,6 +316,7 @@ struct VideoActions {
 
 #[derive(Clone, Copy)]
 enum VideoAction {
+    Favorite,
     Watched,
     Later,
     Hidden,
@@ -290,10 +332,14 @@ impl VideoActions {
         }
     }
 
-    fn menu(&self, menu: PopupMenu) -> PopupMenu {
-        menu.item(self.item(VideoAction::Watched))
+    fn menu(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
+        menu.item(self.item(VideoAction::Favorite))
+            .item(self.item(VideoAction::Watched))
             .item(self.item(VideoAction::Later))
             .item(self.item(VideoAction::Hidden))
+            .separator()
+            .item(self.edit_tags_item())
+            .item(self.favorite_channel_item(cx))
             .separator()
             .item(self.item(VideoAction::CopyLink))
             .item(self.item(VideoAction::OpenChannel))
@@ -302,6 +348,10 @@ impl VideoActions {
     fn presentation(&self, action: VideoAction) -> (&'static str, IconName) {
         let lang = self.lang;
         match action {
+            VideoAction::Favorite if self.video.favorite_at.is_some() => {
+                (lang.remove_favorite_video(), IconName::StarFill)
+            }
+            VideoAction::Favorite => (lang.add_favorite_video(), IconName::Star),
             VideoAction::Watched if self.video.watched_at.is_some() => {
                 (lang.mark_unwatched(), IconName::Clock)
             }
@@ -327,8 +377,53 @@ impl VideoActions {
             .on_click(move |_, window, cx| actions.run(action, window, cx))
     }
 
+    fn edit_tags_item(&self) -> PopupMenuItem {
+        let video = self.video.clone();
+        let state = self.state.clone();
+        PopupMenuItem::new(self.lang.edit_tags())
+            .icon(IconName::Tag)
+            .on_click(move |_, window, cx| {
+                dialogs::edit_tags(
+                    &state,
+                    TagTarget::Video(video.id.clone()),
+                    &video.title,
+                    &video.tags,
+                    window,
+                    cx,
+                )
+            })
+    }
+
+    /// Built when the menu opens, so it reads the favourites as they are then.
+    fn favorite_channel_item(&self, cx: &App) -> PopupMenuItem {
+        let id = self.video.channel_id.clone();
+        let favorite = self
+            .state
+            .read(cx)
+            .favorites
+            .iter()
+            .any(|channel| channel.id == id);
+        let (label, icon) = if favorite {
+            (self.lang.remove_favorite_channel(), IconName::StarOff)
+        } else {
+            (self.lang.add_favorite_channel(), IconName::Star)
+        };
+        let state = self.state.clone();
+        PopupMenuItem::new(label)
+            .icon(icon)
+            .on_click(move |_, _, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_favorite_channel(id.clone(), !favorite, cx)
+                });
+            })
+    }
+
     fn quick_button(&self, id: &'static str, action: VideoAction, cx: &App) -> Div {
         let (label, icon) = self.presentation(action);
+        let mut icon = Icon::new(icon);
+        if matches!(action, VideoAction::Favorite) && self.video.favorite_at.is_some() {
+            icon = icon.text_color(cx.theme().sidebar_primary);
+        }
         let actions = self.clone();
         let button = Button::new(id)
             .small()
@@ -363,6 +458,11 @@ impl VideoActions {
                         move |store| {
                             let now = channel_shelf_core::now();
                             match action {
+                                VideoAction::Favorite => store.set_favorite_video(
+                                    &video.id,
+                                    video.favorite_at.is_none(),
+                                    now,
+                                ),
                                 VideoAction::Watched => {
                                     store.set_watched(&video.id, video.watched_at.is_none(), now)
                                 }

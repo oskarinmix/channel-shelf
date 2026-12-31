@@ -1,4 +1,11 @@
-use crate::{brand, dialogs, i18n::Lang, motion, shell::Shell, sidebar::SIDEBAR_WIDTH, video_card};
+use crate::{
+    brand, dialogs,
+    i18n::Lang,
+    motion,
+    shell::Shell,
+    sidebar::{SIDEBAR_WIDTH, edit_channel_tags, favorite_label},
+    video_card,
+};
 use channel_shelf_core::{FeedQuery, Scope, Sort, Tab, now};
 use gpui_kit::{
     assets::IconName,
@@ -46,10 +53,7 @@ impl Shell {
         };
         let theme = cx.theme().clone();
         let sort = (query.scope != Scope::Watched).then(|| self.sort_control(query.sort, lang));
-        let saved = matches!(
-            query.scope,
-            Scope::WatchLater | Scope::Watched | Scope::Hidden
-        );
+        let saved = shows_marked(&query.scope);
         let mut search = Some(self.search_control(lang, cx));
         let filters = div()
             .h_flex()
@@ -149,16 +153,25 @@ impl Shell {
                             .gap(px(2.))
                             .child(
                                 div()
-                                    .id("scope-title")
-                                    .test_support()
-                                    .role(Role::Heading)
-                                    .aria_label(title.clone())
-                                    .truncate()
-                                    .text_size(px(28.))
-                                    .line_height(px(40.))
-                                    .font_bold()
-                                    .child(title),
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("scope-title")
+                                            .test_support()
+                                            .role(Role::Heading)
+                                            .aria_label(title.clone())
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(28.))
+                                            .line_height(px(40.))
+                                            .font_bold()
+                                            .child(title),
+                                    )
+                                    .children(self.channel_actions(&query.scope, narrow, lang, cx)),
                             )
+                            .children(self.channel_tags(&query.scope, cx))
                             .child(
                                 div()
                                     .id("video-count")
@@ -296,6 +309,14 @@ impl Shell {
             Scope::WatchLater => lang.watch_later().into(),
             Scope::Watched => lang.watched().into(),
             Scope::Hidden => lang.hidden().into(),
+            Scope::FavoriteChannels => lang.favorite_channels().into(),
+            Scope::FavoriteVideos => lang.favorite_videos().into(),
+            Scope::Tag(id) => state
+                .tags
+                .iter()
+                .find(|tag| tag.id == *id)
+                .map(|tag| format!("#{}", tag.name))
+                .unwrap_or_default(),
             Scope::Category(id) => state
                 .library
                 .iter()
@@ -310,15 +331,111 @@ impl Shell {
                 .map(|list| list.name.clone())
                 .unwrap_or_default(),
             Scope::Channel(id) => state
-                .library
-                .iter()
-                .flat_map(|category| &category.lists)
-                .flat_map(|list| &list.channels)
-                .find(|channel| channel.id == *id)
+                .channel(id)
                 .map(|channel| channel.title.clone())
                 .or_else(|| self.channel_title.clone())
                 .unwrap_or_else(|| lang.channel_label().into()),
         }
+    }
+
+    /// The star and tag buttons of a channel's feed.
+    fn channel_actions(
+        &self,
+        scope: &Scope,
+        narrow: bool,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let Scope::Channel(id) = scope else {
+            return None;
+        };
+        let state = self.state.read(cx);
+        let on = state.favorites.iter().any(|channel| channel.id == *id);
+        // Without the channel its tags are unknown, and saving would erase them.
+        let channel = state.channel(id).cloned();
+        let label = favorite_label(on, lang);
+        let star = if on {
+            // The accent itself is too pale on the light theme's background.
+            Icon::new(IconName::StarFill).text_color(cx.theme().link)
+        } else {
+            Icon::new(IconName::Star)
+        };
+        let id = id.clone();
+        let favorite = Button::new("favorite-channel")
+            .small()
+            .ghost()
+            .icon(star)
+            .accessibility_label(label)
+            .tooltip(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let id = id.clone();
+                this.state
+                    .update(cx, |state, cx| state.set_favorite_channel(id, !on, cx));
+            }));
+        let tags = channel.map(|channel| {
+            Button::new("edit-channel-tags")
+                .small()
+                .ghost()
+                .icon(IconName::Tag)
+                .map(|button| {
+                    // The words would leave no room for the channel's name.
+                    if narrow {
+                        button
+                            .accessibility_label(lang.edit_tags())
+                            .tooltip(lang.edit_tags())
+                    } else {
+                        button.label(lang.edit_tags())
+                    }
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    edit_channel_tags(&this.state, &channel, window, cx)
+                }))
+        });
+        Some(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .flex_shrink_0()
+                .child(favorite)
+                .children(tags)
+                .into_any_element(),
+        )
+    }
+
+    /// A channel's tags, each leading to the tag's feed.
+    fn channel_tags(&self, scope: &Scope, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Scope::Channel(id) = scope else {
+            return None;
+        };
+        let state = self.state.read(cx);
+        let channel = state.channel(id)?;
+        let tags: Vec<_> = channel
+            .tags
+            .iter()
+            .filter_map(|name| state.tags.iter().find(|tag| tag.name == *name))
+            .map(|tag| (tag.id, format!("#{}", tag.name)))
+            .collect();
+        if tags.is_empty() {
+            return None;
+        }
+        let chips = tags.into_iter().map(|(id, name)| {
+            Button::new(SharedString::from(format!("channel-tag-{id}")))
+                .xsmall()
+                .outline()
+                .label(name)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_scope(Scope::Tag(id), None, window, cx)
+                }))
+        });
+        Some(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .gap_1()
+                .children(chips)
+                .into_any_element(),
+        )
     }
 
     fn video_grid(
@@ -403,12 +520,14 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let library = &self.state.read(cx).library;
+        let state = self.state.read(cx);
+        let library = &state.library;
         let mut buttons = Vec::new();
         let (icon, title, detail) = if !ready {
             (Some(IconName::RefreshCw), lang.loading_feed(), None)
         } else if query.scope == Scope::All
             && library.iter().all(|category| category.lists.is_empty())
+            && state.favorites.is_empty()
         {
             buttons.push(
                 Button::new("empty-new-list")
@@ -438,14 +557,16 @@ impl Shell {
                 lang.no_channels(),
                 Some(lang.no_channels_help()),
             )
+        } else if query.scope == Scope::FavoriteChannels && state.favorites.is_empty() {
+            (
+                Some(IconName::Star),
+                lang.no_favorite_channels(),
+                Some(lang.no_favorite_channels_help()),
+            )
         } else if !query.search.is_empty()
             || query.tab != Tab::All
             || (query.scope != Scope::Watched && query.sort == Sort::Trending)
-            || (query.hide_watched
-                && matches!(
-                    query.scope,
-                    Scope::All | Scope::Category(_) | Scope::List(_) | Scope::Channel(_)
-                ))
+            || (query.hide_watched && !shows_marked(&query.scope))
         {
             (
                 Some(IconName::Search),
@@ -454,6 +575,11 @@ impl Shell {
             )
         } else {
             match query.scope {
+                Scope::FavoriteVideos => (
+                    Some(IconName::SquareStar),
+                    lang.no_favorite_videos(),
+                    Some(lang.no_favorite_videos_help()),
+                ),
                 Scope::WatchLater => (
                     Some(IconName::Bookmark),
                     lang.no_later(),
@@ -540,6 +666,14 @@ impl Shell {
             ))
             .into_any_element()
     }
+}
+
+/// The feeds of marked videos, where hiding watched ones does not apply.
+fn shows_marked(scope: &Scope) -> bool {
+    matches!(
+        scope,
+        Scope::FavoriteVideos | Scope::WatchLater | Scope::Watched | Scope::Hidden
+    )
 }
 
 /// Shows the whole row and an edge of its neighbours. Only visible rows exist, so

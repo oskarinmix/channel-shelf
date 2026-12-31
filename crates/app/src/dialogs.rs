@@ -4,12 +4,13 @@ mod add_channels;
 mod files;
 mod manage;
 mod settings;
+mod tags;
 
 use crate::{
     i18n::Lang,
     state::{AppState, StateEvent},
 };
-use channel_shelf_core::{Channel, Result, Store, http::Client, share::ExportScope};
+use channel_shelf_core::{Channel, Result, Store, TagTarget, http::Client, share::ExportScope};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -42,6 +43,23 @@ pub fn delete_list(state: &State, id: i64, name: &str, window: &mut Window, cx: 
 /// Checkboxes for the lists a channel belongs to.
 pub fn edit_channel_lists(state: &State, channel: &Channel, window: &mut Window, cx: &mut App) {
     manage::edit_channel_lists(state, channel, window, cx);
+}
+/// The tags of a channel or a video. `title` names it; `current` are its tags now.
+pub fn edit_tags(
+    state: &State,
+    target: TagTarget,
+    title: &str,
+    current: &[String],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    tags::edit(state, target, title, current, window, cx);
+}
+pub fn rename_tag(state: &State, id: i64, name: &str, window: &mut Window, cx: &mut App) {
+    manage::rename(state, manage::Target::Tag(id), name, window, cx);
+}
+pub fn delete_tag(state: &State, id: i64, name: &str, window: &mut Window, cx: &mut App) {
+    manage::delete(state, manage::Target::Tag(id), name, window, cx);
 }
 pub fn clear_history(state: &State, window: &mut Window, cx: &mut App) {
     manage::clear_history(state, window, cx);

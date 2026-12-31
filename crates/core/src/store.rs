@@ -1,6 +1,8 @@
 //! SQLite storage. The only module that knows the schema.
 
+mod restore;
 mod schema;
+mod tags;
 mod videos;
 
 use crate::*;
@@ -82,15 +84,6 @@ impl Store {
         Ok(categories)
     }
 
-    pub(crate) fn backup_data(&self) -> Result<(Vec<Category>, Vec<Video>)> {
-        let mut connection = self.lock();
-        let transaction = connection.transaction()?;
-        let categories = read_library(&transaction)?;
-        let videos = videos::marked(&transaction)?;
-        transaction.commit()?;
-        Ok((categories, videos))
-    }
-
     /// Returns the existing category when the name matches, ignoring case and accents.
     pub fn create_category(&self, name: &str) -> Result<i64> {
         self.write(|connection| Ok(ensure_category(connection, name)?.0))
@@ -148,7 +141,7 @@ impl Store {
     fn delete(&self, sql: &str, id: i64) -> Result<()> {
         self.write(|connection| {
             changed(connection.execute(sql, [id])?)?;
-            prune_unlisted(connection)
+            prune_unfollowed(connection)
         })
     }
 
@@ -225,7 +218,7 @@ impl Store {
             if from == to {
                 return Ok(false);
             }
-            // Linked first: a channel without a list would lose its videos.
+            // Link first so the channel never stops being followed during a move.
             let added = link_channel(connection, to, channel)?;
             if transfer == Transfer::Copy {
                 return Ok(added);
@@ -239,10 +232,25 @@ impl Store {
         })
     }
 
-    /// Distinct channels that belong to at least one list in the scope. The video
-    /// scopes (watch later, watched, hidden) behave like `Scope::All`.
+    /// Distinct followed channels in the scope. Favourite videos, watch later,
+    /// watched and hidden behave like `Scope::All`.
     pub fn channels_in(&self, scope: &Scope) -> Result<Vec<Channel>> {
         read_channels(&self.lock(), scope)
+    }
+
+    /// Marks a channel as a favourite. A favourite channel is followed (refreshed,
+    /// kept and part of `Scope::All`) even when it is in no list.
+    pub fn set_favorite_channel(&self, channel: &str, on: bool, now: i64) -> Result<()> {
+        self.write(|connection| {
+            changed(connection.execute(
+                "UPDATE channels SET favorite_at=?2 WHERE id=?1",
+                params![channel, on.then_some(now)],
+            )?)?;
+            if !on {
+                prune_channel(connection, channel)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -285,11 +293,11 @@ impl Store {
     }
 
     // The two times are written apart: another window may be changing the other one.
-    // They stay empty for a channel that left its last list while it was being read.
+    // They stay empty if the channel stopped being followed while it was being read.
     pub fn set_popular_at(&self, channel: &str, at: Option<i64>) -> Result<()> {
         changed(self.lock().execute(
             &format!(
-                "UPDATE channels SET popular_at=CASE WHEN {UNLISTED} THEN NULL ELSE ?2 END WHERE id=?1"
+                "UPDATE channels SET popular_at=CASE WHEN {FOLLOWED} THEN ?2 ELSE NULL END WHERE id=?1"
             ),
             params![channel, at],
         )?)
@@ -299,7 +307,7 @@ impl Store {
     pub fn set_history_at(&self, channel: &str, at: Option<i64>) -> Result<()> {
         changed(self.lock().execute(
             &format!(
-                "UPDATE channels SET history_at=CASE WHEN {UNLISTED} THEN NULL ELSE ?2 END WHERE id=?1"
+                "UPDATE channels SET history_at=CASE WHEN {FOLLOWED} THEN ?2 ELSE NULL END WHERE id=?1"
             ),
             params![channel, at],
         )?)
@@ -401,52 +409,53 @@ pub(crate) fn link_channel(connection: &Connection, list: i64, channel: &str) ->
     )? != 0)
 }
 
-const UNMARKED: &str = "watched_at IS NULL AND hidden_at IS NULL AND later_at IS NULL";
-const UNLISTED: &str = "NOT EXISTS (SELECT 1 FROM list_channels WHERE channel_id=channels.id)";
+const UNMARKED: &str = "watched_at IS NULL AND hidden_at IS NULL AND later_at IS NULL
+    AND favorite_at IS NULL AND NOT EXISTS (SELECT 1 FROM video_tags WHERE video_id=videos.id)";
+const FOLLOWED: &str = "(channels.favorite_at IS NOT NULL OR EXISTS
+    (SELECT 1 FROM list_channels WHERE channel_id=channels.id))";
 
-fn prune_unlisted(connection: &Connection) -> Result<()> {
+fn prune_unfollowed(connection: &Connection) -> Result<()> {
     connection.execute(
         &format!(
             "DELETE FROM videos WHERE {UNMARKED} AND channel_id IN
-                 (SELECT id FROM channels WHERE {UNLISTED})"
+                 (SELECT id FROM channels WHERE NOT {FOLLOWED})"
         ),
         [],
     )?;
     // Its videos are gone, so they must be read again if the channel comes back.
     connection.execute(
-        &format!("UPDATE channels SET popular_at=NULL, history_at=NULL WHERE {UNLISTED}"),
+        &format!("UPDATE channels SET popular_at=NULL, history_at=NULL WHERE NOT {FOLLOWED}"),
         [],
     )?;
     connection.execute(
         &format!(
-            "DELETE FROM channels WHERE {UNLISTED}
+            "DELETE FROM channels WHERE NOT {FOLLOWED}
                  AND NOT EXISTS (SELECT 1 FROM videos WHERE channel_id=channels.id)"
         ),
         [],
     )?;
-    Ok(())
+    tags::prune_tags(connection)
 }
 
 fn prune_channel(connection: &Connection, channel: &str) -> Result<()> {
-    connection.execute(
+    let unfollowed = connection.execute(
         &format!(
-            "DELETE FROM videos WHERE channel_id=?1 AND {UNMARKED}
-                 AND NOT EXISTS (SELECT 1 FROM list_channels WHERE channel_id=?1)"
+            "UPDATE channels SET popular_at=NULL, history_at=NULL WHERE id=?1 AND NOT {FOLLOWED}"
         ),
         [channel],
-    )?;
+    )? != 0;
+    if !unfollowed {
+        return Ok(());
+    }
     connection.execute(
-        &format!("UPDATE channels SET popular_at=NULL, history_at=NULL WHERE id=?1 AND {UNLISTED}"),
+        &format!("DELETE FROM videos WHERE channel_id=?1 AND {UNMARKED}"),
         [channel],
     )?;
     connection.execute(
-        &format!(
-            "DELETE FROM channels WHERE id=?1 AND {UNLISTED}
-                 AND NOT EXISTS (SELECT 1 FROM videos WHERE channel_id=?1)"
-        ),
+        "DELETE FROM channels WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM videos WHERE channel_id=?1)",
         [channel],
     )?;
-    Ok(())
+    tags::prune_tags(connection)
 }
 
 fn read_library(connection: &Connection) -> Result<Vec<Category>> {
@@ -483,25 +492,29 @@ fn read_library(connection: &Connection) -> Result<Vec<Category>> {
 const CATEGORY_CHANNELS: &str = "SELECT lc.channel_id FROM lists l
     JOIN list_channels lc ON lc.list_id=l.id WHERE l.category_id=?1";
 const LIST_CHANNELS: &str = "SELECT channel_id FROM list_channels WHERE list_id=?1";
-const ALL_CHANNELS: &str = "SELECT channel_id FROM list_channels";
+const CHANNEL_HAS_TAG: &str =
+    "channels.id IN (SELECT channel_id FROM channel_tags WHERE tag_id=?1)";
 
 fn read_channels(connection: &Connection, scope: &Scope) -> Result<Vec<Channel>> {
     let (condition, arguments): (String, &[&dyn rusqlite::ToSql]) = match scope {
-        Scope::Category(id) => (format!("c.id IN ({CATEGORY_CHANNELS})"), &[id]),
-        Scope::List(id) => (format!("c.id IN ({LIST_CHANNELS})"), &[id]),
-        Scope::Channel(id) => (
-            "c.id=?1 AND EXISTS (SELECT 1 FROM list_channels WHERE channel_id=c.id)".into(),
-            &[id],
-        ),
-        _ => (format!("c.id IN ({ALL_CHANNELS})"), &[]),
+        Scope::Category(id) => (format!("id IN ({CATEGORY_CHANNELS})"), &[id]),
+        Scope::List(id) => (format!("id IN ({LIST_CHANNELS})"), &[id]),
+        Scope::Channel(id) => (format!("id=?1 AND {FOLLOWED}"), &[id]),
+        Scope::FavoriteChannels => ("favorite_at IS NOT NULL".into(), &[]),
+        Scope::Tag(id) => (format!("{FOLLOWED} AND {CHANNEL_HAS_TAG}"), &[id]),
+        Scope::All | Scope::FavoriteVideos | Scope::WatchLater | Scope::Watched | Scope::Hidden => {
+            (FOLLOWED.into(), &[])
+        }
     };
-    let sql =
-        format!("SELECT c.id, c.title, c.handle, c.avatar_url FROM channels c WHERE {condition}");
+    let sql = format!(
+        "SELECT id, title, handle, avatar_url, favorite_at FROM channels WHERE {condition}"
+    );
     let mut statement = connection.prepare_cached(&sql)?;
     let mut channels = statement
         .query_map(arguments, read_channel)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     channels.sort_by_cached_key(|channel| (feed::fold(&channel.title), channel.id.clone()));
+    tags::attach_to_channels(connection, &mut channels)?;
     Ok(channels)
 }
 
@@ -511,10 +524,12 @@ fn read_channel(row: &Row<'_>) -> rusqlite::Result<Channel> {
         title: row.get(1)?,
         handle: row.get(2)?,
         avatar_url: row.get(3)?,
+        favorite_at: row.get(4)?,
+        tags: Vec::new(),
     })
 }
 
-pub(crate) use videos::restore_video;
+pub(crate) use restore::restore_video;
 
 #[cfg(test)]
 mod tests;
