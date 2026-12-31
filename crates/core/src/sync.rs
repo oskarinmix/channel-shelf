@@ -650,6 +650,48 @@ mod tests {
     }
 
     #[test]
+    fn a_favourite_channel_without_a_list_still_refreshes() {
+        let (store, _) = setup(1);
+        let list = store.library().unwrap()[0].lists[0].id;
+        store.set_favorite_channel(ID, true, NOW).unwrap();
+        store.remove_channel(list, ID).unwrap();
+        let http = FakeHttp::new(|url| match source(url).strip_suffix(SUFFIX) {
+            _ if url.contains("/videos?") => details_of(url, ""),
+            Some("UULF") if url.contains("googleapis") => page("aaaaaaaaaaa", None),
+            Some("UULF") => one("vvvvvvvvvvv"),
+            _ => missing(),
+        });
+        let channels = store.channels_in(&Scope::All).unwrap();
+        let report = run(&http, &store, &channels, Some("k"));
+        assert!(
+            report.failures.is_empty() && report.api_error.is_none(),
+            "{report:?}"
+        );
+        assert_eq!(report.new_videos, 2);
+        assert_eq!(
+            store.channel_sync(ID).unwrap(),
+            ChannelSync {
+                popular_at: Some(NOW),
+                history_at: Some(NOW),
+            }
+        );
+        let refreshed = videos(&store);
+        assert_eq!(refreshed.len(), 2);
+        assert!(refreshed.iter().all(|video| video.duration == Some(60)));
+        assert_eq!(requested(&http, "/videos?"), 1);
+
+        store.set_favorite_video("aaaaaaaaaaa", true, NOW).unwrap();
+        store.set_favorite_channel(ID, false, NOW).unwrap();
+        let channels = store.channels_in(&Scope::All).unwrap();
+        assert!(channels.is_empty());
+        assert_eq!(store.channel_sync(ID).unwrap(), ChannelSync::default());
+        assert!(videos(&store).is_empty());
+        let before = http.requests.lock().unwrap().len();
+        run(&http, &store, &channels, Some("k"));
+        assert_eq!(http.requests.lock().unwrap().len(), before);
+    }
+
+    #[test]
     fn history_and_details() {
         let (store, channels) = setup(1);
         let http = FakeHttp::new(|url| {

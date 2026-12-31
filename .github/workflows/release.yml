@@ -34,6 +34,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+          cache-on-failure: true
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: bash .github/install-linux.sh
@@ -41,7 +42,12 @@ jobs:
       - run: cargo install cargo-about@0.9.3 --locked --features cli
       - run: cargo about generate about.hbs -m crates/app/Cargo.toml -c about.toml -o THIRD_PARTY_LICENSES.txt
       - run: cargo build --release --locked -p channel-shelf --target ${{ matrix.target }}
-      - run: cargo packager --config Packager.toml --formats ${{ matrix.formats }} --target ${{ matrix.target }} --binaries-dir target/${{ matrix.target }}/release
+      - name: Put the binary where Packager.toml looks for it
+        run: |
+          # cargo-packager 0.11.8 ignores its own --binaries-dir option.
+          mkdir -p target/release
+          cp target/${{ matrix.target }}/release/channel-shelf* target/release/
+      - run: cargo packager --config Packager.toml --formats ${{ matrix.formats }} --target ${{ matrix.target }}
       - name: Check the macOS signature
         if: runner.os == 'macOS'
         run: |

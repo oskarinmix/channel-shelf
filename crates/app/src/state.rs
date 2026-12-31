@@ -2,8 +2,8 @@
 
 use crate::{i18n::Lang, transfer::ChannelRef};
 use channel_shelf_core::{
-    self as core, Category, FeedQuery, Result, Scope, Sort, Store, Video, http::Client,
-    store::Transfer, sync::RefreshReport,
+    self as core, Category, Channel, FeedQuery, Result, Scope, Sort, Store, Tag, Video,
+    http::Client, store::Transfer, sync::RefreshReport,
 };
 use gpui_kit::{component::ThemeMode, *};
 use std::{sync::Arc, time::Duration};
@@ -75,6 +75,10 @@ pub struct AppState {
     pub store: Arc<Store>,
     pub http: Arc<Client>,
     pub library: Arc<Vec<Category>>,
+    /// Ordered by name. Some may be in no list, so not in `library`.
+    pub favorites: Arc<Vec<Channel>>,
+    /// Ordered by name.
+    pub tags: Arc<Vec<Tag>>,
     pub query: FeedQuery,
     pub videos: Arc<Vec<Video>>,
     /// The query `videos` answers; behind `query` while a reload runs.
@@ -127,6 +131,8 @@ impl AppState {
             store: Arc::new(store),
             http: Arc::new(Client::new()),
             library: Arc::default(),
+            favorites: Arc::default(),
+            tags: Arc::default(),
             shown_query: query.clone(),
             query,
             videos: Arc::default(),
@@ -218,14 +224,17 @@ impl AppState {
         let query = self.query.clone();
         let work = self.background(move |store, _| {
             let videos = store.feed(&query, core::now())?;
-            Ok::<_, core::Error>((store.library()?, videos, query))
+            let favorites = store.channels_in(&Scope::FavoriteChannels)?;
+            Ok::<_, core::Error>((store.library()?, favorites, store.tags()?, videos, query))
         });
         self.feed_task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok((library, videos, query)) => {
+                    Ok((library, favorites, tags, videos, query)) => {
                         this.library = Arc::new(library);
+                        this.favorites = Arc::new(favorites);
+                        this.tags = Arc::new(tags);
                         this.videos = Arc::new(videos);
                         this.shown_query = query;
                         this.loaded = true;
@@ -323,6 +332,23 @@ impl AppState {
             .ok();
         })
         .detach();
+    }
+
+    /// A channel in some list or among the favourites.
+    pub fn channel(&self, id: &str) -> Option<&Channel> {
+        self.library
+            .iter()
+            .flat_map(|category| &category.lists)
+            .flat_map(|list| &list.channels)
+            .chain(self.favorites.iter())
+            .find(|channel| channel.id == id)
+    }
+
+    pub fn set_favorite_channel(&mut self, id: String, on: bool, cx: &mut Context<Self>) {
+        self.change(
+            move |store| store.set_favorite_channel(&id, on, core::now()),
+            cx,
+        );
     }
 
     /// Opens the video in the default browser and marks it watched.

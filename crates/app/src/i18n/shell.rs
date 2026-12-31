@@ -3,6 +3,9 @@
 super::strings! {
     app_name: "Channel Shelf", "Channel Shelf";
     all_videos: "All videos", "Todos los videos";
+    favorite_channels: "Favorite channels", "Canales favoritos";
+    favorite_videos: "Favorite videos", "Videos favoritos";
+    tags: "Tags", "Etiquetas";
     watch_later: "Watch later", "Ver más tarde";
     watched: "Watched", "Vistos";
     hidden: "Hidden", "Ocultos";
@@ -18,6 +21,11 @@ super::strings! {
     shell_rename: "Rename…", "Cambiar nombre…";
     shell_delete: "Delete…", "Eliminar…";
     edit_lists: "Edit lists…", "Editar listas…";
+    edit_tags: "Edit tags…", "Editar etiquetas…";
+    add_favorite_channel: "Add to favorite channels", "Añadir a canales favoritos";
+    remove_favorite_channel: "Remove from favorite channels", "Quitar de canales favoritos";
+    add_favorite_video: "Add to favorite videos", "Añadir a videos favoritos";
+    remove_favorite_video: "Remove from favorite videos", "Quitar de videos favoritos";
     remove_from_list: "Remove from this list", "Quitar de esta lista";
     open_on_youtube: "Open on YouTube", "Abrir en YouTube";
     move_to: "Move to", "Mover a";
@@ -35,7 +43,7 @@ super::strings! {
     sort_most_viewed: "Most viewed", "Más vistos";
     sort_trending: "Trending", "En tendencia";
     sort_videos: "Sort videos", "Ordenar videos";
-    search_videos: "Search videos", "Buscar videos";
+    search_videos: "Search videos or #tag", "Buscar videos o #etiqueta";
     clear_search: "Clear search", "Borrar búsqueda";
     shell_hide_watched: "Hide watched", "Ocultar vistos";
     refresh_videos: "Refresh", "Actualizar";
@@ -64,6 +72,10 @@ super::strings! {
     no_matches_help: "Try a different search or change the filters.", "Prueba otra búsqueda o cambia los filtros.";
     no_later: "Nothing saved for later", "No hay videos guardados para más tarde";
     no_later_help: "Save a video for later to see it here.", "Guarda un video para más tarde y aparecerá aquí.";
+    no_favorite_channels: "No videos from favorite channels", "No hay videos de canales favoritos";
+    no_favorite_channels_help: "Star a channel to see its videos here.", "Marca un canal con la estrella para ver sus videos aquí.";
+    no_favorite_videos: "No favorite videos", "No hay videos favoritos";
+    no_favorite_videos_help: "Star a video to keep it here.", "Marca un video con la estrella para guardarlo aquí.";
     no_watched: "No watch history", "No hay historial";
     no_watched_help: "Videos you open or mark as watched appear here.", "Aquí aparecen los videos que abres o marcas como vistos.";
     no_hidden: "No hidden videos", "No hay videos ocultos";

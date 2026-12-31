@@ -87,7 +87,7 @@ fn migrates_new_file_and_reopens_with_wal_and_foreign_keys() {
             .unwrap();
         assert_eq!(
             (version, journal.as_str(), foreign_keys, busy),
-            (1, "wal", true, 5000)
+            (2, "wal", true, 5000)
         );
         drop(connection);
         let category = store.create_category("Coding").unwrap();
@@ -142,6 +142,111 @@ fn newer_schema_is_rejected_before_wal_and_failed_migration_rolls_back() {
         )
         .unwrap();
     assert_eq!((version, categories), (0, false));
+}
+
+fn create_v1_database(path: &Path) -> Connection {
+    let connection = Connection::open(path).unwrap();
+    connection.execute_batch(schema::V1_SQL).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO categories VALUES (1, 'Coding', 'coding');
+             INSERT INTO lists VALUES (2, 1, 'Rust', 'rust');
+             INSERT INTO settings VALUES ('sort', 'oldest');
+             PRAGMA user_version=1;",
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO channels (id, title, handle, popular_at, history_at)
+             VALUES (?1, 'Alpha', '@alpha', 10, 20)",
+            [A],
+        )
+        .unwrap();
+    connection
+        .execute("INSERT INTO list_channels VALUES (2, ?1)", [A])
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO videos (id, channel_id, title, published_at, kind, watched_at, later_at)
+             VALUES ('00000000001', ?1, 'First video', 30, 'short', 40, 50)",
+            [A],
+        )
+        .unwrap();
+    connection
+}
+
+#[test]
+fn migrates_v1_file_and_preserves_its_data() {
+    let temp = TempDir::new();
+    let path = temp.0.join("v1.sqlite");
+    drop(create_v1_database(&path));
+
+    let store = Store::open(&path).unwrap();
+    let version: i64 = store
+        .lock()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+    let library = store.library().unwrap();
+    assert_eq!(library[0].name, "Coding");
+    assert_eq!(library[0].lists[0].name, "Rust");
+    let channel = &library[0].lists[0].channels[0];
+    assert_eq!(channel.id, A);
+    assert_eq!(channel.handle.as_deref(), Some("@alpha"));
+    assert_eq!(channel.favorite_at, None);
+    assert!(channel.tags.is_empty());
+    assert_eq!(
+        store.channel_sync(A).unwrap(),
+        ChannelSync {
+            popular_at: Some(10),
+            history_at: Some(20),
+        }
+    );
+    assert_eq!(store.setting("sort").unwrap().as_deref(), Some("oldest"));
+    let marked = videos(&store, Scope::Watched);
+    assert_eq!(marked.len(), 1);
+    let video = &marked[0];
+    assert_eq!(video.title, "First video");
+    assert_eq!(video.kind, VideoKind::Short);
+    assert_eq!(video.watched_at, Some(40));
+    assert_eq!(video.later_at, Some(50));
+    assert_eq!(video.favorite_at, None);
+    assert!(video.tags.is_empty());
+}
+
+#[test]
+fn a_failure_at_the_end_of_the_v2_migration_rolls_back() {
+    let temp = TempDir::new();
+    let path = temp.0.join("broken-v1.sqlite");
+    create_v1_database(&path)
+        .execute("CREATE INDEX tag_videos ON videos(title)", [])
+        .unwrap();
+
+    let Err(error) = Store::open(&path) else {
+        panic!("migration with a conflicting index succeeded");
+    };
+    assert!(error.to_string().contains("tag_videos"));
+    let connection = Connection::open(&path).unwrap();
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+    let changed: bool = connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name IN
+                 ('tags', 'channel_tags', 'video_tags', 'favorite_channels', 'favorite_videos'))
+             OR EXISTS (SELECT 1 FROM pragma_table_info('channels') WHERE name='favorite_at')
+             OR EXISTS (SELECT 1 FROM pragma_table_info('videos') WHERE name='favorite_at')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!changed);
+    connection.execute("DROP INDEX tag_videos", []).unwrap();
+    drop(connection);
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(videos(&store, Scope::Watched)[0].title, "First video");
 }
 
 #[test]
@@ -271,6 +376,10 @@ fn unknown_mutation_ids_report_not_found_and_leave_existing_data_alone() {
         store.set_watched("x", true, NOW),
         store.set_hidden("x", false, NOW),
         store.set_later("x", false, NOW),
+        store.set_favorite_channel(B, true, NOW),
+        store.set_favorite_channel(B, false, NOW),
+        store.set_favorite_video("x", true, NOW),
+        store.set_favorite_video("x", false, NOW),
         store.set_channel_sync(B, ChannelSync::default()),
         store.remove_missing(&[active.id.clone(), "missing".into()]),
     ] {
@@ -331,6 +440,228 @@ fn feed_scopes_deduplicate_and_marks_are_independent() {
         Some(NOW - 2)
     );
     assert_eq!(videos(&store, Scope::All).len(), 3);
+}
+
+#[test]
+fn favourite_channels_combine_followed_feeds_and_keep_sync_times() {
+    let (store, category, list) = store_with_list();
+    let another = store.create_list(category, "Another").unwrap();
+    store.add_channel(another, &channel(A, "Alpha")).unwrap();
+    store.add_channel(list, &channel(B, "Beta")).unwrap();
+    store.add_channel(list, &channel(C, "Gamma")).unwrap();
+    let plain = video(1, None);
+    let watched = video(2, None);
+    let hidden = video(3, None);
+    let listed = video(4, None);
+    store
+        .upsert_videos(A, &[plain.clone(), watched.clone()], Origin::Rss, NOW)
+        .unwrap();
+    store
+        .upsert_videos(B, &[hidden.clone(), video(5, None)], Origin::Rss, NOW)
+        .unwrap();
+    store
+        .upsert_videos(C, std::slice::from_ref(&listed), Origin::Rss, NOW)
+        .unwrap();
+    store.set_watched(&watched.id, true, NOW).unwrap();
+    store.set_hidden(&hidden.id, true, NOW).unwrap();
+    store
+        .set_tags(&TagTarget::Channel(A.into()), &["Alpha tag".into()])
+        .unwrap();
+    store.set_favorite_channel(A, true, NOW - 1).unwrap();
+    store.set_favorite_channel(B, true, NOW).unwrap();
+    store.set_popular_at(A, Some(NOW - DAY)).unwrap();
+    store.set_history_at(A, Some(NOW)).unwrap();
+
+    assert_eq!(store.channels_in(&Scope::All).unwrap().len(), 3);
+    assert_eq!(videos(&store, Scope::FavoriteChannels).len(), 3);
+    store.remove_channel(list, A).unwrap();
+    store.delete_list(another).unwrap();
+    assert_eq!(videos(&store, Scope::FavoriteChannels).len(), 3);
+    assert_eq!(videos(&store, Scope::All).len(), 4);
+    assert_eq!(videos(&store, Scope::Category(category)).len(), 2);
+    assert_eq!(store.channels_in(&Scope::FavoriteVideos).unwrap().len(), 3);
+    let favourites = store.channels_in(&Scope::FavoriteChannels).unwrap();
+    assert_eq!(favourites.len(), 2);
+    assert_eq!(favourites[0].id, A);
+    assert_eq!(favourites[0].favorite_at, Some(NOW - 1));
+    assert_eq!(favourites[1].id, B);
+    assert_eq!(
+        store.channels_in(&Scope::Channel(A.into())).unwrap(),
+        favourites[..1]
+    );
+    assert_eq!(
+        store.channel_sync(A).unwrap(),
+        ChannelSync {
+            popular_at: Some(NOW - DAY),
+            history_at: Some(NOW),
+        }
+    );
+    let mut query = FeedQuery::new(Scope::FavoriteChannels);
+    query.hide_watched = true;
+    let visible = store.feed(&query, NOW).unwrap();
+    assert_eq!(visible.len(), 2);
+    assert_eq!(visible[0].id, plain.id);
+    assert_eq!(visible[1].channel_id, B);
+
+    store.set_favorite_channel(A, false, NOW).unwrap();
+    assert_eq!(store.channel_sync(A).unwrap(), ChannelSync::default());
+    assert!(
+        store
+            .channels_in(&Scope::Channel(A.into()))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        store.set_watched(&plain.id, true, NOW),
+        Err(Error::NotFound)
+    ));
+    assert_eq!(videos(&store, Scope::Watched)[0].id, watched.id);
+    assert_eq!(store.tags().unwrap()[0].name, "Alpha tag");
+    store.clear_history().unwrap();
+    assert!(matches!(store.channel_sync(A), Err(Error::NotFound)));
+    assert!(store.tags().unwrap().is_empty());
+    store.set_favorite_channel(B, false, NOW).unwrap();
+    assert!(
+        store
+            .channels_in(&Scope::FavoriteChannels)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(videos(&store, Scope::All).len(), 2);
+}
+
+#[test]
+fn favourite_videos_survive_unfollowing_and_can_keep_a_channel_to_star_again() {
+    let (store, _, list) = store_with_list();
+    let favourite = video(1, None);
+    let hidden = video(2, Some(VideoKind::Short));
+    store
+        .upsert_videos(
+            A,
+            &[favourite.clone(), hidden.clone()],
+            Origin::Api,
+            NOW - 31 * DAY,
+        )
+        .unwrap();
+    store.set_favorite_video(&favourite.id, true, NOW).unwrap();
+    store.set_favorite_video(&hidden.id, true, NOW - 1).unwrap();
+    store.set_watched(&hidden.id, true, NOW).unwrap();
+    store.set_hidden(&hidden.id, true, NOW).unwrap();
+    store.remove_channel(list, A).unwrap();
+    store.purge_stale_api_data(NOW).unwrap();
+    store
+        .remove_missing(std::slice::from_ref(&favourite.id))
+        .unwrap();
+    assert!(store.channels_in(&Scope::All).unwrap().is_empty());
+
+    let mut query = FeedQuery::new(Scope::FavoriteVideos);
+    query.hide_watched = true;
+    assert_eq!(store.feed(&query, NOW).unwrap().len(), 2);
+    query.tab = Tab::Shorts;
+    let shorts = store.feed(&query, NOW).unwrap();
+    assert_eq!(shorts.len(), 1);
+    assert_eq!(shorts[0].id, hidden.id);
+    assert_eq!(shorts[0].favorite_at, Some(NOW - 1));
+
+    store.set_favorite_channel(A, true, NOW).unwrap();
+    assert_eq!(store.channels_in(&Scope::All).unwrap()[0].id, A);
+    assert_eq!(videos(&store, Scope::FavoriteChannels)[0].id, favourite.id);
+    store.set_favorite_channel(A, false, NOW).unwrap();
+    store.set_favorite_video(&hidden.id, false, NOW).unwrap();
+    assert_eq!(videos(&store, Scope::Hidden)[0].id, hidden.id);
+    store.set_hidden(&hidden.id, false, NOW).unwrap();
+    store.set_watched(&hidden.id, false, NOW).unwrap();
+    assert_eq!(videos(&store, Scope::FavoriteVideos).len(), 1);
+    store.set_favorite_video(&favourite.id, false, NOW).unwrap();
+    assert!(matches!(store.channel_sync(A), Err(Error::NotFound)));
+    assert!(videos(&store, Scope::FavoriteVideos).is_empty());
+}
+
+#[test]
+fn tag_feed_matches_channels_and_videos_once_and_uses_normal_filters() {
+    let (store, _, list) = store_with_list();
+    store.add_channel(list, &channel(B, "Beta")).unwrap();
+    store.add_channel(list, &channel(C, "Gamma")).unwrap();
+    let both = video(1, None);
+    let hidden = video(2, None);
+    let watched = video(3, None);
+    let direct = video(4, None);
+    let unfollowed = video(5, None);
+    store
+        .upsert_videos(
+            A,
+            &[both.clone(), hidden.clone(), watched.clone()],
+            Origin::Rss,
+            NOW,
+        )
+        .unwrap();
+    store
+        .upsert_videos(
+            B,
+            std::slice::from_ref(&direct),
+            Origin::Api,
+            NOW - 31 * DAY,
+        )
+        .unwrap();
+    store
+        .upsert_videos(C, std::slice::from_ref(&unfollowed), Origin::Rss, NOW)
+        .unwrap();
+    for target in [
+        TagTarget::Channel(A.into()),
+        TagTarget::Video(both.id.clone()),
+        TagTarget::Video(direct.id.clone()),
+    ] {
+        store.set_tags(&target, &["Rust".into()]).unwrap();
+    }
+    store
+        .set_tags(
+            &TagTarget::Channel(C.into()),
+            &["Rust".into(), "Solo".into()],
+        )
+        .unwrap();
+    store.set_hidden(&hidden.id, true, NOW).unwrap();
+    store.set_watched(&watched.id, true, NOW).unwrap();
+    store.set_watched(&unfollowed.id, true, NOW).unwrap();
+    store.remove_channel(list, C).unwrap();
+    store.set_channel_lists(B, &[]).unwrap();
+    store.purge_stale_api_data(NOW).unwrap();
+    store
+        .remove_missing(std::slice::from_ref(&direct.id))
+        .unwrap();
+
+    let rust = store
+        .tags()
+        .unwrap()
+        .into_iter()
+        .find(|tag| tag.name == "Rust")
+        .unwrap();
+    let scope = Scope::Tag(rust.id);
+    let tagged_channels = store.channels_in(&scope).unwrap();
+    assert_eq!(tagged_channels.len(), 1);
+    assert_eq!(tagged_channels[0].id, A);
+    let ids = |videos: Vec<Video>| videos.into_iter().map(|video| video.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(videos(&store, scope.clone())),
+        [
+            both.id.clone(),
+            watched.id,
+            direct.id.clone(),
+            unfollowed.id.clone()
+        ]
+    );
+    let mut query = FeedQuery::new(scope);
+    query.hide_watched = true;
+    assert_eq!(ids(store.feed(&query, NOW).unwrap()), [both.id, direct.id]);
+
+    store.set_watched(&unfollowed.id, false, NOW).unwrap();
+    assert!(matches!(store.channel_sync(C), Err(Error::NotFound)));
+    assert_eq!(
+        store.tags().unwrap().as_slice(),
+        &[Tag {
+            channels: 1,
+            ..rust
+        }]
+    );
 }
 
 #[test]

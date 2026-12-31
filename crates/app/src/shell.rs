@@ -5,7 +5,9 @@ use crate::{
     state::{AppState, StateEvent, ThemeChoice},
     transfer::{self, ChannelRef},
 };
-use channel_shelf_core::{Error, Scope, Sort, Tab, Video, store::Transfer, sync::RefreshReport};
+use channel_shelf_core::{
+    Channel, Error, Scope, Sort, Tab, Video, store::Transfer, sync::RefreshReport,
+};
 use gpui_kit::{
     base::AutoScroll,
     component::{
@@ -58,6 +60,7 @@ pub struct Shell {
     pub(crate) sidebar_scroll: ScrollHandle,
     pub(crate) collapsed_categories: HashSet<i64>,
     pub(crate) collapsed_lists: HashSet<i64>,
+    pub(crate) favorites_collapsed: bool,
     pub(crate) channel_title: Option<String>,
     /// The channel cut or copied in the sidebar. Not the system clipboard.
     pub(crate) clipboard: Option<(ChannelRef, Transfer)>,
@@ -120,6 +123,7 @@ impl Shell {
             sidebar_scroll: ScrollHandle::new(),
             collapsed_categories: HashSet::new(),
             collapsed_lists: HashSet::new(),
+            favorites_collapsed: false,
             channel_title: None,
             clipboard: None,
             drag_scroll: AutoScroll::default(),
@@ -164,20 +168,12 @@ impl Shell {
                         && query.tab == Tab::All
                         && query.sort != Sort::Trending
                         && !query.hide_watched
-                        && !state
-                            .library
-                            .iter()
-                            .flat_map(|category| &category.lists)
-                            .flat_map(|list| &list.channels)
-                            .any(|channel| channel.id == *id)
+                        && state.channel(id).is_none()
                 }
+                Scope::Tag(id) => !state.tags.iter().any(|tag| tag.id == id),
                 _ => false,
             };
-            let avatars = state
-                .library
-                .iter()
-                .flat_map(|category| &category.lists)
-                .flat_map(|list| &list.channels)
+            let avatars = followed(state)
                 .filter_map(|channel| channel.avatar_url.as_deref())
                 .collect::<HashSet<_>>()
                 .len();
@@ -237,13 +233,7 @@ impl Shell {
                 names.push(&failure.channel);
             }
         }
-        let channels = self
-            .state
-            .read(cx)
-            .library
-            .iter()
-            .flat_map(|category| &category.lists)
-            .flat_map(|list| &list.channels)
+        let channels = followed(self.state.read(cx))
             .map(|channel| &channel.id)
             .collect::<HashSet<_>>()
             .len();
@@ -374,6 +364,16 @@ impl Shell {
         });
         cx.notify();
     }
+}
+
+/// The channels a refresh reads. One in several places comes several times.
+fn followed(state: &AppState) -> impl Iterator<Item = &Channel> {
+    state
+        .library
+        .iter()
+        .flat_map(|category| &category.lists)
+        .flat_map(|list| &list.channels)
+        .chain(state.favorites.iter())
 }
 
 impl Render for Shell {

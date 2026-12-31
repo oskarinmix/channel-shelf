@@ -10,8 +10,8 @@ use crate::{
     },
 };
 use channel_shelf_core::{
-    Category, Channel, List, Scope, is_channel_id, share::ExportScope, store::Transfer,
-    trusted_avatar,
+    Category, Channel, List, Scope, Tag, TagTarget, is_channel_id, share::ExportScope,
+    store::Transfer, trusted_avatar,
 };
 use gpui_kit::{
     assets::IconName,
@@ -37,6 +37,7 @@ impl Shell {
         let lang = Lang::get(cx);
         let state = self.state.read(cx);
         let library = state.library.clone();
+        let tags = state.tags.clone();
         let scope = state.query.scope.clone();
         let theme = cx.theme().clone();
         let menu_state = self.state.clone();
@@ -127,20 +128,29 @@ impl Shell {
                                 window,
                                 cx,
                             ))
+                            .child(self.favorite_channels_node(&scope, lang, window, cx))
+                            .child(self.fixed_row(
+                                (
+                                    "favorite-videos",
+                                    lang.favorite_videos(),
+                                    IconName::SquareStar,
+                                ),
+                                Scope::FavoriteVideos,
+                                &scope,
+                                window,
+                                cx,
+                            ))
                             .when(!library.is_empty(), |nav| {
-                                nav.child(
-                                    div()
-                                        .mt_4()
-                                        .mb_1()
-                                        .px_2()
-                                        .text_xs()
-                                        .font_semibold()
-                                        .text_color(quiet(cx))
-                                        .child(lang.shell_library()),
+                                nav.child(section_header(lang.shell_library(), cx))
+                                    .children(library.iter().map(|category| {
+                                        self.category_node(category, &scope, lang, window, cx)
+                                    }))
+                            })
+                            .when(!tags.is_empty(), |nav| {
+                                nav.child(section_header(lang.tags(), cx)).children(
+                                    tags.iter()
+                                        .map(|tag| self.tag_row(tag, &scope, lang, window, cx)),
                                 )
-                                .children(library.iter().map(|category| {
-                                    self.category_node(category, &scope, lang, window, cx)
-                                }))
                             })
                             .child(
                                 div()
@@ -226,12 +236,12 @@ impl Shell {
 
     fn fixed_row(
         &self,
-        (id, label, icon): (&'static str, &'static str, IconName),
+        (id, label, icon): (impl Into<ElementId>, impl Into<SharedString>, IconName),
         scope: Scope,
         current: &Scope,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Stateful<Div> {
         nav_row(id, &scope == current, 8., window, cx).child(nav_button(
             label.into(),
             scope_icon(icon, &scope == current, cx),
@@ -240,6 +250,127 @@ impl Shell {
             }),
             cx,
         ))
+    }
+
+    /// The combined feed's row, which unfolds to the channels in it: a
+    /// favourite may be in no list, so this can be its only row.
+    fn favorite_channels_node(
+        &self,
+        current: &Scope,
+        lang: Lang,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let favorites = self.state.read(cx).favorites.clone();
+        let name = lang.favorite_channels();
+        let open = !self.favorites_collapsed;
+        let reveal_id = SharedString::from("favorite-channel-rows");
+        let channels = motion::reveal(reveal_id.clone(), open, window, cx)
+            .filter(|_| !favorites.is_empty())
+            .map(|progress| {
+                let channels = favorites
+                    .iter()
+                    .map(|channel| self.favorite_row(channel, current, lang, window, cx));
+                revealed(reveal_id, progress, channels)
+            });
+        let row = self
+            .fixed_row(
+                ("favorite-channels", name, IconName::Star),
+                Scope::FavoriteChannels,
+                current,
+                window,
+                cx,
+            )
+            .when(!favorites.is_empty(), |row| {
+                row.child(disclosure(open, name, lang, cx).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.favorites_collapsed = !this.favorites_collapsed;
+                        cx.notify();
+                    },
+                )))
+            });
+        div()
+            .v_flex()
+            .child(row)
+            .children(channels)
+            .into_any_element()
+    }
+
+    fn favorite_row(
+        &self,
+        channel: &Channel,
+        current: &Scope,
+        lang: Lang,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scope = Scope::Channel(channel.id.clone());
+        let title = channel.title.clone();
+        let menu_channel = channel.clone();
+        let menu_state = self.state.clone();
+        nav_row(
+            SharedString::from(format!("favorite-{}", channel.id)),
+            &scope == current,
+            22.,
+            window,
+            cx,
+        )
+        .child(nav_button(
+            title.clone().into(),
+            avatar(channel, cx),
+            cx.listener(move |this, _, window, cx| {
+                this.select_scope(scope.clone(), Some(title.clone()), window, cx);
+            }),
+            cx,
+        ))
+        .context_menu(move |menu, _, _| {
+            let menu = channel_items(menu, &menu_state, &menu_channel, lang).separator();
+            menu.item(youtube_item(&menu_channel.id, lang))
+        })
+        .into_any_element()
+    }
+
+    fn tag_row(
+        &self,
+        tag: &Tag,
+        current: &Scope,
+        lang: Lang,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = tag.id;
+        let name = tag.name.clone();
+        let menu_state = self.state.clone();
+        self.fixed_row(
+            (
+                SharedString::from(format!("tag-{id}")),
+                name.clone(),
+                IconName::Tag,
+            ),
+            Scope::Tag(id),
+            current,
+            window,
+            cx,
+        )
+        .context_menu(move |menu, _, _| {
+            let (rename, delete) = (menu_state.clone(), menu_state.clone());
+            let (rename_name, delete_name) = (name.clone(), name.clone());
+            menu.item(
+                PopupMenuItem::new(lang.shell_rename()).on_click(move |_, window, cx| {
+                    dialogs::rename_tag(&rename, id, &rename_name, window, cx)
+                }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(lang.shell_delete())
+                    .icon(IconName::Trash)
+                    .danger()
+                    .on_click(move |_, window, cx| {
+                        dialogs::delete_tag(&delete, id, &delete_name, window, cx)
+                    }),
+            )
+        })
+        .into_any_element()
     }
 
     fn category_node(
@@ -389,63 +520,42 @@ impl Shell {
         let cut = self.clipboard.as_ref().is_some_and(|(cut, transfer)| {
             *transfer == Transfer::Move && cut.list == list && cut.channel == channel.id
         });
-        let row = nav_row(
-            SharedString::from(format!("channel-{list}-{}", channel.id)),
-            &scope == current,
-            36.,
-            window,
-            cx,
-        )
-        .when(cut, |row| row.opacity(0.45))
-        .on_drag(entry.clone(), |dragged, grab, _, cx| {
-            cx.new(|_| DragPreview::new(dragged, grab))
-        })
-        .child(nav_button(
-            title.clone().into(),
-            avatar(channel, cx),
-            cx.listener(move |this, _, window, cx| {
-                this.select_scope(scope.clone(), Some(title.clone()), window, cx);
-            }),
-            cx,
-        ))
-        .context_menu({
-            let entry = entry.clone();
-            move |menu, window, cx| {
-                let edit_state = menu_state.clone();
-                let remove_state = menu_state.clone();
-                let channel = menu_channel.clone();
-                let remove_id = channel.id.clone();
-                let open_id = channel.id.clone();
-                let menu = menu
-                    .item(
-                        PopupMenuItem::new(lang.edit_lists()).on_click(move |_, window, cx| {
-                            dialogs::edit_channel_lists(&edit_state, &channel, window, cx)
-                        }),
-                    )
-                    .item(
-                        PopupMenuItem::new(lang.remove_from_list()).on_click(move |_, _, cx| {
-                            let id = remove_id.clone();
-                            remove_state.update(cx, |state, cx| {
-                                state.change(move |store| store.remove_channel(list, &id), cx)
-                            });
-                        }),
-                    )
-                    .separator();
-                transfer_menu(menu, (&menu_state, &shell), &entry, lang, window, cx)
-                    .separator()
-                    .item(
-                        PopupMenuItem::new(lang.open_on_youtube())
-                            .icon(IconName::ExternalLink)
-                            .on_click(move |_, _, cx| {
-                                if is_channel_id(&open_id) {
-                                    cx.open_url(&format!(
-                                        "https://www.youtube.com/channel/{open_id}"
-                                    ));
-                                }
-                            }),
-                    )
-            }
-        });
+        let row_id = SharedString::from(format!("channel-{list}-{}", channel.id));
+        let row = nav_row(row_id.clone(), &scope == current, 36., window, cx)
+            .group(row_id.clone())
+            .when(cut, |row| row.opacity(0.45))
+            .on_drag(entry.clone(), |dragged, grab, _, cx| {
+                cx.new(|_| DragPreview::new(dragged, grab))
+            })
+            .child(nav_button(
+                title.clone().into(),
+                avatar(channel, cx),
+                cx.listener(move |this, _, window, cx| {
+                    this.select_scope(scope.clone(), Some(title.clone()), window, cx);
+                }),
+                cx,
+            ))
+            .child(self.favorite_star(channel, row_id, lang, cx))
+            .context_menu({
+                let entry = entry.clone();
+                move |menu, window, cx| {
+                    let remove_state = menu_state.clone();
+                    let remove_id = menu_channel.id.clone();
+                    let menu = channel_items(menu, &menu_state, &menu_channel, lang)
+                        .item(PopupMenuItem::new(lang.remove_from_list()).on_click(
+                            move |_, _, cx| {
+                                let id = remove_id.clone();
+                                remove_state.update(cx, |state, cx| {
+                                    state.change(move |store| store.remove_channel(list, &id), cx)
+                                });
+                            },
+                        ))
+                        .separator();
+                    transfer_menu(menu, (&menu_state, &shell), &entry, lang, window, cx)
+                        .separator()
+                        .item(youtube_item(&menu_channel.id, lang))
+                }
+            });
         let cut_entry = entry.clone();
         paste_target(CHANNEL_CONTEXT, list, cx)
             .on_action(cx.listener(move |this, _: &CutChannel, window, cx| {
@@ -457,6 +567,111 @@ impl Shell {
             .child(row)
             .into_any_element()
     }
+
+    /// The star at the end of a channel row. Out of sight on the others, so
+    /// that only the favourites stand out; `row` is the group that shows it.
+    fn favorite_star(
+        &self,
+        channel: &Channel,
+        row: SharedString,
+        lang: Lang,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let on = channel.favorite_at.is_some();
+        let label = favorite_label(on, lang);
+        let id = channel.id.clone();
+        let state = self.state.clone();
+        let (icon, color) = if on {
+            (IconName::StarFill, cx.theme().sidebar_primary)
+        } else {
+            (IconName::Star, quiet(cx))
+        };
+        let button = Button::new("favorite")
+            .xsmall()
+            .custom(brand::sidebar_button(cx).foreground(color))
+            .icon(icon)
+            .accessibility_label(label)
+            .tooltip(label)
+            .when(!on, |button| {
+                button
+                    .opacity(0.)
+                    .group_hover(row, |style| style.opacity(1.))
+                    .focus_visible(|style| style.opacity(1.))
+            })
+            .on_click(move |_, _, cx| {
+                let id = id.clone();
+                state.update(cx, |state, cx| state.set_favorite_channel(id, !on, cx));
+            });
+        div()
+            .flex_shrink_0()
+            // Kept from the row, which would take the press as a drag's start.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(button)
+    }
+}
+
+pub(crate) fn favorite_label(on: bool, lang: Lang) -> &'static str {
+    if on {
+        lang.remove_favorite_channel()
+    } else {
+        lang.add_favorite_channel()
+    }
+}
+
+pub(crate) fn edit_channel_tags(
+    state: &Entity<AppState>,
+    channel: &Channel,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let target = TagTarget::Channel(channel.id.clone());
+    dialogs::edit_tags(state, target, &channel.title, &channel.tags, window, cx);
+}
+
+/// What every menu of a channel starts with.
+fn channel_items(
+    menu: PopupMenu,
+    state: &Entity<AppState>,
+    channel: &Channel,
+    lang: Lang,
+) -> PopupMenu {
+    let on = channel.favorite_at.is_some();
+    let (favorite_state, id) = (state.clone(), channel.id.clone());
+    let (tags_state, tagged) = (state.clone(), channel.clone());
+    let (lists_state, listed) = (state.clone(), channel.clone());
+    menu.item(
+        PopupMenuItem::new(favorite_label(on, lang))
+            .icon(if on {
+                IconName::StarOff
+            } else {
+                IconName::Star
+            })
+            .on_click(move |_, _, cx| {
+                let id = id.clone();
+                favorite_state.update(cx, |state, cx| state.set_favorite_channel(id, !on, cx));
+            }),
+    )
+    .item(
+        PopupMenuItem::new(lang.edit_tags())
+            .icon(IconName::Tag)
+            .on_click(move |_, window, cx| edit_channel_tags(&tags_state, &tagged, window, cx)),
+    )
+    .item(
+        PopupMenuItem::new(lang.edit_lists()).on_click(move |_, window, cx| {
+            dialogs::edit_channel_lists(&lists_state, &listed, window, cx)
+        }),
+    )
+}
+
+fn youtube_item(id: &str, lang: Lang) -> PopupMenuItem {
+    let id = id.to_owned();
+    PopupMenuItem::new(lang.open_on_youtube())
+        .icon(IconName::ExternalLink)
+        .on_click(move |_, _, cx| {
+            if is_channel_id(&id) {
+                cx.open_url(&format!("https://www.youtube.com/channel/{id}"));
+            }
+        })
 }
 
 /// Wraps a row, so that its keys exist only while the row has focus and the
@@ -530,7 +745,7 @@ fn transfer_menu(
         .item(paste_item(shell, entry.list, lang, cx))
 }
 
-/// The rows under a category or list, clipped to `progress` of their height.
+/// The rows under a category, list or the favourites, clipped to `progress` of their height.
 /// The space above the first one is inside, so it closes with them.
 fn revealed(
     id: SharedString,
@@ -544,6 +759,17 @@ fn revealed(
         .gap(px(2.))
         .children(rows);
     MotionReveal::new(id, progress, rows.into_any_element())
+}
+
+fn section_header(label: &'static str, cx: &App) -> Div {
+    div()
+        .mt_4()
+        .mb_1()
+        .px_2()
+        .text_xs()
+        .font_semibold()
+        .text_color(quiet(cx))
+        .child(label)
 }
 
 fn nav_row(
@@ -708,7 +934,7 @@ enum Collection {
 
 fn collection_menu(
     menu: PopupMenu,
-    state: &Entity<crate::state::AppState>,
+    state: &Entity<AppState>,
     collection: Collection,
     name: &str,
     lang: Lang,
