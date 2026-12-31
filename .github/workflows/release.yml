@@ -24,7 +24,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check that the tag matches the version
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -57,7 +57,7 @@ jobs:
           cp target/${{ matrix.target }}/release/channel-shelf.exe LICENSE THIRD_PARTY_LICENSES.txt portable/
           cp assets/fonts/OFL.txt portable/Manrope-OFL.txt
           (cd portable && 7z a "../dist/channel-shelf_${GITHUB_REF_NAME#v}_x64_portable.zip" .)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
           if-no-files-found: error
@@ -74,7 +74,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: packages
           merge-multiple: true
