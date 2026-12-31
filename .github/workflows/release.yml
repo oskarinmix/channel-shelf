@@ -47,6 +47,16 @@ jobs:
           # cargo-packager 0.11.8 ignores its own --binaries-dir option.
           mkdir -p target/release
           cp target/${{ matrix.target }}/release/channel-shelf* target/release/
+      - name: Prepare the AppImage launcher
+        if: runner.os == 'Linux'
+        run: |
+          # cargo-packager 0.11.8 downloads AppRun with mode 0764, which appimagetool rejects.
+          appimage_tools="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+          mkdir -p "$appimage_tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64 \
+            --output "$appimage_tools/AppRun-x86_64"
+          chmod 0755 "$appimage_tools/AppRun-x86_64"
       - run: cargo packager --config Packager.toml --formats ${{ matrix.formats }} --target ${{ matrix.target }}
       - name: Check the macOS signature
         if: runner.os == 'macOS'
