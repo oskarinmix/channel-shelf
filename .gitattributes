@@ -1,0 +1,2 @@
+# The same line endings on every system; the release checks read these files.
+* text=auto eol=lf
