@@ -1,0 +1,31 @@
+# cargo-packager configuration. The release workflow builds the binary and
+# THIRD_PARTY_LICENSES.txt first.
+name = "channel-shelf"
+product-name = "Channel Shelf"
+version = "0.1.0"
+identifier = "io.github.oskarinmix.ChannelShelf"
+description = "Organise YouTube channels into lists and browse one feed per list."
+homepage = "https://github.com/oskarinmix/channel-shelf"
+publisher = "Channel Shelf contributors"
+authors = ["Channel Shelf contributors"]
+license-file = "LICENSE"
+category = "Video"
+icons = ["assets/icon-32.png", "assets/icon-128.png", "assets/icon-256.png", "assets/icon-512.png", "assets/icon.ico", "assets/icon.icns"]
+resources = ["LICENSE", "THIRD_PARTY_LICENSES.txt", { src = "assets/fonts/OFL.txt", target = "Manrope-OFL.txt" }]
+binaries = [{ path = "channel-shelf", main = true }]
+binaries-dir = "target/release"
+out-dir = "dist"
+
+[nsis]
+installer-mode = "currentUser"
+installer-icon = "assets/icon.ico"
+languages = ["English", "Spanish"]
+
+[macos]
+# Ad hoc: without any signature, macOS calls a downloaded app damaged.
+signing-identity = "-"
+minimum-system-version = "12.0"
+
+[deb]
+depends = ["libc6", "libfontconfig1", "libvulkan1", "libwayland-client0", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0"]
+section = "video"

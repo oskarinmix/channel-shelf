@@ -1,0 +1,384 @@
+use crate::{
+    brand, format, i18n::Lang, images::LruImageCache, motion, shell::Shell, state::AppState,
+};
+use channel_shelf_core::{Scope, Video, VideoKind, is_video_id};
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        ActiveTheme, Icon, Sizable, StyledExt, WindowExt,
+        button::{Button, ButtonVariants},
+        menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+        notification::Notification,
+        tooltip::Tooltip,
+    },
+    prelude::FluentBuilder,
+    *,
+};
+
+const TITLE_LINE_HEIGHT: f32 = 20.;
+const DETAILS_HEIGHT: f32 = 34.;
+const RADIUS: Pixels = px(10.);
+
+pub fn height(width: f32) -> f32 {
+    thumbnail_height(width) + 8. + 2. * TITLE_LINE_HEIGHT + 2. + DETAILS_HEIGHT
+}
+
+fn thumbnail_height(width: f32) -> f32 {
+    (width * 9. / 16.).round()
+}
+
+/// What every card in the grid shares.
+pub struct Grid {
+    pub width: f32,
+    pub now: i64,
+    pub lang: Lang,
+    pub state: Entity<AppState>,
+    pub shell: WeakEntity<Shell>,
+    pub images: Entity<LruImageCache>,
+}
+
+pub fn card(video: &Video, grid: &Grid, window: &mut Window, cx: &mut App) -> AnyElement {
+    let Grid {
+        width, now, lang, ..
+    } = *grid;
+    let (hover, on_hover) = motion::hover(
+        SharedString::from(format!("hover-{}", video.id)),
+        window,
+        cx,
+    );
+    let watched = motion::toggle(
+        SharedString::from(format!("watched-{}", video.id)),
+        video.watched_at.is_some(),
+        motion::NORMAL,
+        window,
+        cx,
+    );
+    let theme = cx.theme();
+    let ring = theme.ring;
+    let id = SharedString::from(format!("video-{}", video.id));
+    let actions = VideoActions {
+        video: video.clone(),
+        state: grid.state.clone(),
+        shell: grid.shell.clone(),
+        lang,
+    };
+    let open = actions.clone();
+    let menu_actions = actions.clone();
+    let more_actions = actions.clone();
+    let relative_date = format::relative_date(video.published_at, now, lang);
+    let views = video.views.map(|count| format::views(count, lang));
+    let stale_views = views
+        .as_ref()
+        .filter(|_| now.saturating_sub(video.views_at) > 7 * 86_400)
+        .map(|views| lang.views_as_of(views, &format::date(video.views_at, lang)));
+    let metadata = views.map_or(relative_date.clone(), |views| {
+        format!("{views} · {relative_date}")
+    });
+    let title = video.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title_tooltip = title.clone();
+    let thumbnail = div()
+        .relative()
+        .w_full()
+        .h(px(thumbnail_height(width)))
+        .rounded(RADIUS)
+        .overflow_hidden()
+        .bg(theme.muted)
+        .text_color(theme.muted_foreground)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .h_flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(IconName::Image).size(px(26.))),
+        )
+        .when(is_video_id(&video.id), |thumbnail| {
+            thumbnail.child(
+                motion::Thumbnail::new(
+                    grid.images.clone(),
+                    Resource::Uri(video.thumbnail_url().into()),
+                )
+                .radius(RADIUS)
+                .zoom(hover),
+            )
+        })
+        .child(
+            div()
+                .absolute()
+                .bottom_2()
+                .left_2()
+                .h_flex()
+                .gap_1()
+                .children(match video.kind {
+                    VideoKind::Video => None,
+                    VideoKind::Short => Some(badge(lang.short_label().into(), cx)),
+                    VideoKind::Live => Some(
+                        badge(lang.live_label().into(), cx)
+                            .bg(theme.primary)
+                            .text_color(theme.primary_foreground),
+                    ),
+                })
+                .when(watched > 0.0, |badges| {
+                    badges.child(
+                        div()
+                            .opacity(watched)
+                            .child(badge(lang.watched_label().into(), cx)),
+                    )
+                }),
+        )
+        .children(video.duration.map(|seconds| {
+            div()
+                .absolute()
+                .bottom_2()
+                .right_2()
+                .child(badge(format::duration(seconds).into(), cx))
+        }));
+
+    div()
+        .id(id)
+        .test_support()
+        .group("video-card")
+        .relative()
+        .w(px(width))
+        .h(px(height(width)))
+        .flex_shrink_0()
+        .on_hover(on_hover)
+        .child(
+            div()
+                .id("open-video")
+                .test_support()
+                .role(Role::Button)
+                .aria_label(video.title.clone())
+                .focusable()
+                .tab_stop(true)
+                .v_flex()
+                .size_full()
+                .rounded(RADIUS)
+                .cursor_pointer()
+                .focus_visible(move |style| style.border_1().border_color(ring))
+                .on_click(move |_, _, cx| open.open_video(cx))
+                .child(thumbnail)
+                .child(
+                    div()
+                        .id("video-title")
+                        .test_support()
+                        .mt(px(8.))
+                        .h(px(TITLE_LINE_HEIGHT * 2.))
+                        .flex_shrink_0()
+                        .font_semibold()
+                        .text_size(px(15.))
+                        .line_height(px(TITLE_LINE_HEIGHT))
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(title_tooltip.clone())
+                                .max_w(px(420.))
+                                .build(window, cx)
+                        })
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .v_flex()
+                        .mt(px(2.))
+                        .h(px(DETAILS_HEIGHT))
+                        .flex_shrink_0()
+                        .text_color(theme.muted_foreground)
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .child(div().truncate().child(video.channel_title.clone()))
+                        .child(
+                            div()
+                                .id("video-metadata")
+                                .test_support()
+                                .truncate()
+                                .when_some(stale_views, |stats, tooltip| {
+                                    stats.tooltip(move |window, cx| {
+                                        Tooltip::new(tooltip.clone()).build(window, cx)
+                                    })
+                                })
+                                .child(metadata),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_2()
+                .right_2()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .invisible()
+                        .group_hover("video-card", |style| style.visible())
+                        .opacity(hover)
+                        .child(actions.quick_button("toggle-watched", VideoAction::Watched, cx))
+                        .child(actions.quick_button("toggle-later", VideoAction::Later, cx))
+                        .child(actions.quick_button("toggle-hidden", VideoAction::Hidden, cx)),
+                )
+                .child(on_picture(
+                    Button::new("video-actions")
+                        .small()
+                        .custom(brand::sidebar_button(cx))
+                        .icon(IconName::Ellipsis)
+                        .accessibility_label(lang.video_actions())
+                        .tooltip(lang.video_actions())
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                            more_actions.menu(menu)
+                        }),
+                    cx,
+                )),
+        )
+        .context_menu(move |menu, _, _| menu_actions.menu(menu))
+        .occlude(true)
+        .into_any_element()
+}
+
+/// Dark in both themes: it sits on a picture.
+fn badge(text: SharedString, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .bg(theme.sidebar.opacity(0.9))
+        .text_color(theme.sidebar_foreground)
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(6.))
+        .text_size(px(11.))
+        .line_height(px(14.))
+        .font_bold()
+        .child(text)
+}
+
+/// A solid backing, so a button reads on any thumbnail.
+fn on_picture(button: impl IntoElement, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex_shrink_0()
+        .rounded(theme.radius)
+        .bg(theme.sidebar)
+        .child(button)
+}
+
+#[derive(Clone)]
+struct VideoActions {
+    video: Video,
+    state: Entity<AppState>,
+    shell: WeakEntity<Shell>,
+    lang: Lang,
+}
+
+#[derive(Clone, Copy)]
+enum VideoAction {
+    Watched,
+    Later,
+    Hidden,
+    CopyLink,
+    OpenChannel,
+}
+
+impl VideoActions {
+    fn open_video(&self, cx: &mut App) {
+        if is_video_id(&self.video.id) {
+            self.state
+                .update(cx, |state, cx| state.open_video(&self.video, cx));
+        }
+    }
+
+    fn menu(&self, menu: PopupMenu) -> PopupMenu {
+        menu.item(self.item(VideoAction::Watched))
+            .item(self.item(VideoAction::Later))
+            .item(self.item(VideoAction::Hidden))
+            .separator()
+            .item(self.item(VideoAction::CopyLink))
+            .item(self.item(VideoAction::OpenChannel))
+    }
+
+    fn presentation(&self, action: VideoAction) -> (&'static str, IconName) {
+        let lang = self.lang;
+        match action {
+            VideoAction::Watched if self.video.watched_at.is_some() => {
+                (lang.mark_unwatched(), IconName::Clock)
+            }
+            VideoAction::Watched => (lang.mark_watched(), IconName::CircleCheck),
+            VideoAction::Later if self.video.later_at.is_some() => {
+                (lang.remove_from_later(), IconName::BookmarkMinus)
+            }
+            VideoAction::Later => (lang.save_for_later(), IconName::BookmarkPlus),
+            VideoAction::Hidden if self.video.hidden_at.is_some() => {
+                (lang.unhide_video(), IconName::Eye)
+            }
+            VideoAction::Hidden => (lang.hide_video(), IconName::EyeOff),
+            VideoAction::CopyLink => (lang.copy_video_link(), IconName::Link),
+            VideoAction::OpenChannel => (lang.open_channel_feed(), IconName::ListVideo),
+        }
+    }
+
+    fn item(&self, action: VideoAction) -> PopupMenuItem {
+        let (label, icon) = self.presentation(action);
+        let actions = self.clone();
+        PopupMenuItem::new(label)
+            .icon(icon)
+            .on_click(move |_, window, cx| actions.run(action, window, cx))
+    }
+
+    fn quick_button(&self, id: &'static str, action: VideoAction, cx: &App) -> Div {
+        let (label, icon) = self.presentation(action);
+        let actions = self.clone();
+        let button = Button::new(id)
+            .small()
+            .custom(brand::sidebar_button(cx))
+            .icon(icon)
+            .tab_stop(false)
+            .accessibility_label(label)
+            .tooltip(label)
+            .on_click(move |_, window, cx| actions.run(action, window, cx));
+        on_picture(button, cx)
+    }
+
+    fn run(&self, action: VideoAction, window: &mut Window, cx: &mut App) {
+        match action {
+            VideoAction::CopyLink => {
+                if is_video_id(&self.video.id) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(self.video.url()));
+                    window.push_notification(Notification::info(self.lang.video_link_copied()), cx);
+                }
+            }
+            VideoAction::OpenChannel => {
+                let scope = Scope::Channel(self.video.channel_id.clone());
+                let title = Some(self.video.channel_title.clone());
+                self.shell
+                    .update(cx, |shell, cx| shell.select_scope(scope, title, window, cx))
+                    .ok();
+            }
+            action => {
+                let video = self.video.clone();
+                self.state.update(cx, |state, cx| {
+                    state.change(
+                        move |store| {
+                            let now = channel_shelf_core::now();
+                            match action {
+                                VideoAction::Watched => {
+                                    store.set_watched(&video.id, video.watched_at.is_none(), now)
+                                }
+                                VideoAction::Later => {
+                                    store.set_later(&video.id, video.later_at.is_none(), now)
+                                }
+                                VideoAction::Hidden => {
+                                    store.set_hidden(&video.id, video.hidden_at.is_none(), now)
+                                }
+                                _ => unreachable!(),
+                            }
+                        },
+                        cx,
+                    )
+                });
+            }
+        }
+    }
+}

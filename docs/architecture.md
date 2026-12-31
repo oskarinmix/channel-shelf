@@ -1,0 +1,62 @@
+# Architecture
+
+`crates/core` (no UI): storage, YouTube sources, feed logic, import/export. Synchronous.
+`crates/app`: the GPUI application. Uses `core` through `AppState` only.
+
+```text
+ UI views and dialogs -> AppState (crates/app/src/state.rs) -> core::Store (SQLite)
+                                                            -> core::sync -> core::youtube -> http::Http
+```
+
+## Rules
+
+- Slow work (SQLite, network, files) never runs on the UI thread: use `AppState::background` or `AppState::change`.
+- All network access in core goes through `http::Http`; tests use `http::fake::FakeHttp`. Tests never use the real network.
+- Data from the network, files and the clipboard is untrusted: validate IDs with `is_channel_id` / `is_video_id`, accept avatars only through `trusted_avatar`, no `unwrap` on it.
+- The API key goes in the `X-Goog-Api-Key` header, never in a URL, a log, an error or an export.
+- Every visible string is a method on `Lang` with English and Spanish text.
+- Comments explain why, not what. No dead code, no speculative abstractions.
+
+## Feed semantics
+
+- `All`: channels in at least one list. `Category` / `List`: member channels, each video once. `Channel`: that channel.
+- Hidden videos are left out of those feeds. `hide_watched` also applies only there.
+- `WatchLater`, `Watched` and `Hidden` show marked videos even if their channel is no longer in a list.
+- `Watched`: the 100 most recently watched, latest first; ignores `sort`.
+- Tab and search apply everywhere. For `Watched`, the 100 limit is applied before them.
+- Sorting and search live in `core::feed`.
+- Removing a channel from every list, or deleting lists, keeps its videos that have a mark and deletes the rest;
+  the channel row stays while such videos exist.
+
+## Sources
+
+Without a key, per channel (feed URL `https://www.youtube.com/feeds/videos.xml?...`, 15 entries each):
+
+| Query | Kind | When |
+|---|---|---|
+| `playlist_id=UULF<id without UC>` | Video | every refresh |
+| `playlist_id=UUSH...` | Short | every refresh |
+| `playlist_id=UULV...` | Live | every refresh |
+| `playlist_id=UULP...` / `UUPS...` | popular Video / Short | at most once a day (`popular_at`) |
+| `channel_id=UC...` | unknown; Short when the link has `/shorts/` | fallback when `UULF` did not answer 200 |
+
+A 404 on a typed feed means the channel has none of that kind; it is not a failure. A channel fails only when nothing
+could be read. The `yt:channelId` element can lack the `UC` prefix, so use the requested ID, never the feed's.
+
+Observed facts: `@handle` pages carry `<link rel="canonical" href="https://www.youtube.com/channel/UC...">`, `og:title`
+and `og:image`. `https://www.youtube.com/oembed?format=json&url=<video url>` returns `author_name` and `author_url`.
+
+With a key (YouTube Data API v3, 1 unit per call, 50 items per page, 10,000 units a day):
+RSS still brings the news. The API adds, per channel once (`history_at`), the full upload history from the playlists
+`UULF`, `UUSH`, `UULV` (falling back to `UU` with unknown kind when `UULF` is not found), then details
+(`videos.list`, 50 IDs per call) for `videos_needing_details`. When an RSS `UULF` feed brings 15 entries and all are
+new to a channel whose history was already read, uploads were missed: clear `history_at` so it is read again.
+API data must not be kept over 30 days without a refresh (`purge_stale_api_data`).
+
+## Working in parallel on this checkout
+
+Four agents edit this checkout at once. Edit only the files you own. Public signatures in `core` and `state.rs` are
+contracts: if one must change, stop and say so in your report instead of changing it. If a file you do not own is
+briefly broken, wait 30 seconds and retry. Do not run `cargo fmt` on the workspace: use `rustfmt --edition 2024 <your files>`.
+Do not commit, push, delete `target`, or install anything. Use only the target directory you were given.
+Keep each command under about a minute where possible.

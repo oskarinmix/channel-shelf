@@ -1,0 +1,19 @@
+[package]
+name = "channel-shelf-core"
+description = "Storage, YouTube sources and feed logic for Channel Shelf. No UI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+csv = "1"
+jiff = "0.2"
+roxmltree = "0.20"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+unicode-normalization = "0.1"
+ureq = "3"
+url = "2"

@@ -1,0 +1,92 @@
+# Pushing a tag such as v0.1.0 builds every package and creates a draft release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, formats: nsis }
+          - { os: macos-latest, target: aarch64-apple-darwin, formats: dmg }
+          - { os: macos-latest, target: x86_64-apple-darwin, formats: dmg }
+          # The oldest supported runner, so the binary runs on older systems.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, formats: "deb,appimage" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches the version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"$version\"" Cargo.toml
+          grep -qx "version = \"$version\"" Packager.toml
+      - run: rustup update stable && rustup default stable && rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: bash .github/install-linux.sh
+      - run: cargo install cargo-packager@0.11.8 --locked
+      - run: cargo install cargo-about@0.9.3 --locked --features cli
+      - run: cargo about generate about.hbs -m crates/app/Cargo.toml -c about.toml -o THIRD_PARTY_LICENSES.txt
+      - run: cargo build --release --locked -p channel-shelf --target ${{ matrix.target }}
+      - run: cargo packager --config Packager.toml --formats ${{ matrix.formats }} --target ${{ matrix.target }} --binaries-dir target/${{ matrix.target }}/release
+      - name: Check the macOS signature
+        if: runner.os == 'macOS'
+        run: |
+          # Mounting the original would wait for someone to accept the licence.
+          hdiutil convert dist/*.dmg -quiet -format UDTO -o "$RUNNER_TEMP/check"
+          image=$(hdiutil attach -nobrowse -readonly "$RUNNER_TEMP/check.cdr" | grep -o '/Volumes/.*')
+          codesign --verify --deep --strict "$image"/*.app
+          hdiutil detach "$image"
+      - name: Portable build
+        if: runner.os == 'Windows'
+        run: |
+          mkdir portable
+          cp target/${{ matrix.target }}/release/channel-shelf.exe LICENSE THIRD_PARTY_LICENSES.txt portable/
+          cp assets/fonts/OFL.txt portable/Manrope-OFL.txt
+          (cd portable && 7z a "../dist/channel-shelf_${GITHUB_REF_NAME#v}_x64_portable.zip" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.dmg
+            dist/*.deb
+            dist/*.AppImage
+
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd packages
+          # GitHub replaces spaces in file names, which would break the checksums.
+          for file in *\ *; do
+            if [ -e "$file" ]; then mv "$file" "${file// /-}"; fi
+          done
+          sha256sum * > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "Channel Shelf $GITHUB_REF_NAME" ./*
