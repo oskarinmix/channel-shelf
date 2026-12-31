@@ -16,32 +16,16 @@ pub fn fold(text: &str) -> String {
         .collect()
 }
 
-/// Keeps videos matching every word in their title, channel title or tags.
-/// Words starting with `#` match tag prefixes.
+/// Keeps videos whose title or channel contains every word of `search`.
 pub fn search(videos: &mut Vec<Video>, search: &str) {
     let folded = fold(search);
-    let words: Vec<&str> = folded
-        .split_whitespace()
-        .filter(|word| *word != "#")
-        .collect();
+    let words: Vec<&str> = folded.split_whitespace().collect();
     if words.is_empty() {
         return;
     }
     videos.retain(|video| {
-        let titles = fold(&format!("{} {}", video.title, video.channel_title));
-        let tags: Vec<_> = video
-            .tags
-            .iter()
-            .chain(&video.channel_tags)
-            .map(|tag| fold(tag))
-            .collect();
-        words.iter().all(|word| {
-            if let Some(prefix) = word.strip_prefix('#') {
-                tags.iter().any(|tag| tag.starts_with(prefix))
-            } else {
-                titles.contains(word) || tags.iter().any(|tag| tag.contains(word))
-            }
-        })
+        let haystack = fold(&format!("{} {}", video.title, video.channel_title));
+        words.iter().all(|word| haystack.contains(word))
     });
 }
 
@@ -85,9 +69,6 @@ mod tests {
             watched_at: None,
             hidden_at: None,
             later_at: None,
-            favorite_at: None,
-            tags: Vec::new(),
-            channel_tags: Vec::new(),
         }
     }
 
@@ -129,39 +110,5 @@ mod tests {
         assert_eq!(videos.len(), 1);
         search(&mut videos, "python");
         assert!(videos.is_empty());
-    }
-
-    #[test]
-    fn plain_words_match_substrings_across_titles_and_tags() {
-        let mut tagged = video("rust", 1, 1);
-        tagged.tags = vec!["Máquina".into()];
-        tagged.channel_tags = vec!["Ciencia de datos".into()];
-        let mut videos = vec![tagged, video("rust", 2, 1)];
-        search(&mut videos, "quina DATOS canal título rust");
-        assert_eq!(videos.len(), 1);
-        assert_eq!(videos[0].tags, ["Máquina"]);
-        search(&mut videos, "missing datos");
-        assert!(videos.is_empty());
-    }
-
-    #[test]
-    fn hashtags_match_only_the_start_of_either_kind_of_tag() {
-        let mut tagged = video("machine", 1, 1);
-        tagged.tags = vec!["Máquina".into()];
-        tagged.channel_tags = vec!["Machine learning".into()];
-        let mut videos = vec![tagged.clone(), video("machine", 2, 1)];
-        search(&mut videos, "# #MÁCHINE");
-        assert_eq!(videos, [tagged]);
-        search(&mut videos, "#maqui");
-        assert_eq!(videos.len(), 1);
-        search(&mut videos, "#learning");
-        assert!(videos.is_empty());
-    }
-
-    #[test]
-    fn a_lone_hash_does_not_filter_untagged_videos() {
-        let mut videos = vec![video("rust", 1, 1)];
-        search(&mut videos, " # # ");
-        assert_eq!(videos.len(), 1);
     }
 }

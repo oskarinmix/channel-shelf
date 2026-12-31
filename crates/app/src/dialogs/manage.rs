@@ -1,5 +1,4 @@
-//! Creating, renaming, deleting and arranging categories and lists. Tags are
-//! renamed and deleted here too.
+//! Creating, renaming, deleting and arranging categories and lists.
 
 use super::*;
 use channel_shelf_core::{Category, Error, Scope};
@@ -18,7 +17,6 @@ use std::{collections::BTreeSet, sync::Arc};
 pub(super) enum Target {
     Category(i64),
     List(i64),
-    Tag(i64),
 }
 
 /// A text field whose error is forgotten as soon as it is edited.
@@ -99,7 +97,6 @@ impl Modal for Rename {
         match self.target {
             Target::Category(_) => lang.rename_category_title(),
             Target::List(_) => lang.rename_list_title(),
-            Target::Tag(_) => lang.rename_tag_title(),
         }
         .into()
     }
@@ -129,7 +126,6 @@ impl Modal for Rename {
             move |store, _| match target {
                 Target::Category(id) => store.rename_category(id, &name),
                 Target::List(id) => store.rename_list(id, &name),
-                Target::Tag(id) => store.rename_tag(id, &name),
             },
             move |view: &mut Rename, result, window, cx| {
                 view.busy = false;
@@ -146,7 +142,6 @@ impl Modal for Rename {
                                 lang.duplicate_category().to_owned()
                             }
                             (Error::Duplicate, Target::List(_)) => lang.duplicate_list().to_owned(),
-                            (Error::Duplicate, Target::Tag(_)) => lang.duplicate_tag().to_owned(),
                             _ => lang.error_message(&error),
                         };
                         view.name.error = Some(message.into());
@@ -444,14 +439,7 @@ impl Render for ChannelLists {
                 }
             })
             .when(!empty && self.selected.is_empty(), |this| {
-                this.child(hint(
-                    if self.channel.favorite_at.is_some() {
-                        lang.leaves_every_list_favorite()
-                    } else {
-                        lang.leaves_every_list()
-                    },
-                    cx,
-                ))
+                this.child(hint(lang.leaves_every_list(), cx))
             })
             .children(self.error.clone().map(|error| error_line(error, cx)))
     }
@@ -491,7 +479,6 @@ pub(super) fn delete(state: &State, target: Target, name: &str, window: &mut Win
     let work: Work = match target {
         Target::Category(id) => Arc::new(move |store: &Store| store.delete_category(id)),
         Target::List(id) => Arc::new(move |store: &Store| store.delete_list(id)),
-        Target::Tag(id) => Arc::new(move |store: &Store| store.delete_tag(id)),
     };
     let question = Question::Delete(target, name.to_owned());
     confirm(state, question, work, window, cx);
@@ -507,7 +494,6 @@ fn shows_deleted(scope: &Scope, target: Target, library: &[Category]) -> bool {
     match (scope, target) {
         (Scope::Category(shown), Target::Category(id)) => *shown == id,
         (Scope::List(shown), Target::List(id)) => *shown == id,
-        (Scope::Tag(shown), Target::Tag(id)) => *shown == id,
         (Scope::List(shown), Target::Category(id)) => library
             .iter()
             .filter(|category| category.id == id)
@@ -521,7 +507,6 @@ impl Modal for Confirm {
         match self.question {
             Question::Delete(Target::Category(_), _) => lang.delete_category_title(),
             Question::Delete(Target::List(_), _) => lang.delete_list_title(),
-            Question::Delete(Target::Tag(_), _) => lang.delete_tag_title(),
             Question::ClearHistory => lang.clear_history_title(),
         }
         .into()
@@ -602,17 +587,12 @@ impl Render for Confirm {
                     .map_or(0, |list| list.channels.len());
                 lang.delete_list_body(name, channels)
             }
-            Question::Delete(Target::Tag(_), name) => lang.delete_tag_body(name),
             Question::ClearHistory => lang.clear_history_body().to_owned(),
         };
-        let removes_channels = matches!(
-            self.question,
-            Question::Delete(Target::Category(_) | Target::List(_), _)
-        );
         v_flex()
             .gap_2()
             .child(body)
-            .when(removes_channels, |this| {
+            .when(matches!(self.question, Question::Delete(..)), |this| {
                 this.child(hint(lang.delete_keeps(), cx))
             })
             .children(self.error.clone().map(|error| error_line(error, cx)))

@@ -52,25 +52,6 @@ pub struct Channel {
     pub title: String,
     pub handle: Option<String>,
     pub avatar_url: Option<String>,
-    pub favorite_at: Option<i64>,
-    /// Names of its tags, ordered.
-    pub tags: Vec<String>,
-}
-
-/// A tag with how many channels and videos carry it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tag {
-    pub id: i64,
-    pub name: String,
-    pub channels: usize,
-    pub videos: usize,
-}
-
-/// What a tag is put on, by ID.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TagTarget {
-    Channel(String),
-    Video(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,12 +74,6 @@ pub enum Scope {
     Category(i64),
     List(i64),
     Channel(String),
-    /// The combined feed of the favourite channels.
-    FavoriteChannels,
-    /// The videos marked as favourite.
-    FavoriteVideos,
-    /// Tagged videos and the videos of tagged channels.
-    Tag(i64),
     WatchLater,
     Watched,
     Hidden,
@@ -158,11 +133,6 @@ pub struct Video {
     pub watched_at: Option<i64>,
     pub hidden_at: Option<i64>,
     pub later_at: Option<i64>,
-    pub favorite_at: Option<i64>,
-    /// Names of its own tags, ordered.
-    pub tags: Vec<String>,
-    /// Names of its channel's tags, ordered.
-    pub channel_tags: Vec<String>,
 }
 
 impl Video {

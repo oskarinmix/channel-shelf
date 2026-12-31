@@ -19,21 +19,14 @@
 
 ## Feed semantics
 
-- A channel is followed when it is in at least one list or is a favourite. Only followed channels are refreshed.
-- `All`: followed channels. `Category` / `List`: member channels, each video once. `Channel`: that channel.
-- `FavoriteChannels`: channels marked as favourite, in a list or not.
-- `Tag`: videos with the tag plus videos of channels with the tag, each once.
+- `All`: channels in at least one list. `Category` / `List`: member channels, each video once. `Channel`: that channel.
 - Hidden videos are left out of those feeds. `hide_watched` also applies only there.
-- `FavoriteVideos`, `WatchLater`, `Watched` and `Hidden` show marked videos even if their channel is no longer followed.
+- `WatchLater`, `Watched` and `Hidden` show marked videos even if their channel is no longer in a list.
 - `Watched`: the 100 most recently watched, latest first; ignores `sort`.
 - Tab and search apply everywhere. For `Watched`, the 100 limit is applied before them.
-- Sorting and search live in `core::feed`. Every word must match the title, the channel or a tag of the video or its
-  channel. A word starting with `#` only matches the start of a tag name: `#rust` finds "Rust" and "Rust async".
-- Tag names are unique ignoring case and accents, lose a leading `#`, and disappear when nothing uses them.
-- A mark is watched, hidden, watch later, favourite or having a tag of its own.
-- When a channel stops being followed, its videos that have a mark are kept and the rest deleted; the channel row
-  stays, with its tags, while such videos exist.
-- Favourites and tags are personal: they go in a full backup, never in an export of lists.
+- Sorting and search live in `core::feed`.
+- Removing a channel from every list, or deleting lists, keeps its videos that have a mark and deletes the rest;
+  the channel row stays while such videos exist.
 
 ## Sources
 

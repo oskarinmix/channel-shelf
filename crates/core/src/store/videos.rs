@@ -1,22 +1,21 @@
 use super::{
-    CATEGORY_CHANNELS, CHANNEL_HAS_TAG, FOLLOWED, LIST_CHANNELS, UNMARKED, prune_channel,
-    prune_unfollowed, require_row, tags,
+    ALL_CHANNELS, CATEGORY_CHANNELS, LIST_CHANNELS, UNMARKED, ensure_channel, prune_channel,
+    prune_unlisted, require_channel, require_row,
 };
 use crate::{store::Origin, *};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
 const DAY: i64 = 86_400;
 const WATCHED_LIMIT: i64 = 100;
-const VIDEO_FIELDS: &str = "v.id, v.title, v.channel_id, channels.title, v.published_at, v.kind,
-    v.views, v.views_at, v.duration, v.watched_at, v.hidden_at, v.later_at,
-    v.favorite_at";
+const VIDEO_FIELDS: &str = "v.id, v.title, v.channel_id, c.title, v.published_at, v.kind,
+    v.views, v.views_at, v.duration, v.watched_at, v.hidden_at, v.later_at";
 
 impl Store {
     /// The videos of a feed, filtered and sorted. See docs/architecture.md.
     pub fn feed(&self, query: &FeedQuery, now: i64) -> Result<Vec<Video>> {
         let watched = query.scope == Scope::Watched;
         let (condition, arguments, activity): (String, &[&dyn ToSql], bool) = match &query.scope {
-            Scope::All => (FOLLOWED.into(), &[], false),
+            Scope::All => (format!("v.channel_id IN ({ALL_CHANNELS})"), &[], false),
             Scope::Category(id) => (
                 format!("v.channel_id IN ({CATEGORY_CHANNELS})"),
                 &[id],
@@ -24,15 +23,6 @@ impl Store {
             ),
             Scope::List(id) => (format!("v.channel_id IN ({LIST_CHANNELS})"), &[id], false),
             Scope::Channel(id) => ("v.channel_id=?1".into(), &[id], false),
-            Scope::FavoriteChannels => ("channels.favorite_at IS NOT NULL".into(), &[], false),
-            Scope::Tag(id) => (
-                format!(
-                    "({CHANNEL_HAS_TAG} OR v.id IN (SELECT video_id FROM video_tags WHERE tag_id=?1))"
-                ),
-                &[id],
-                false,
-            ),
-            Scope::FavoriteVideos => ("v.favorite_at IS NOT NULL".into(), &[], true),
             Scope::WatchLater => ("v.later_at IS NOT NULL".into(), &[], true),
             Scope::Watched => ("v.watched_at IS NOT NULL".into(), &[&WATCHED_LIMIT], true),
             Scope::Hidden => ("v.hidden_at IS NOT NULL".into(), &[], true),
@@ -89,15 +79,6 @@ impl Store {
         )
     }
 
-    /// Marks a video as a favourite, which keeps it like any other mark.
-    pub fn set_favorite_video(&self, video: &str, on: bool, now: i64) -> Result<()> {
-        self.set_mark(
-            "UPDATE videos SET favorite_at=?2 WHERE id=?1 RETURNING channel_id",
-            video,
-            on.then_some(now),
-        )
-    }
-
     fn set_mark(&self, sql: &str, video: &str, value: Option<i64>) -> Result<()> {
         self.write(|connection| {
             let channel: String = connection
@@ -118,7 +99,7 @@ impl Store {
                 "UPDATE videos SET watched_at=NULL WHERE watched_at IS NOT NULL",
                 [],
             )?;
-            prune_unfollowed(connection)
+            prune_unlisted(connection)
         })
     }
 
@@ -132,15 +113,12 @@ impl Store {
         now: i64,
     ) -> Result<usize> {
         self.write(|connection| {
-            // A refresh can finish after the channel stopped being followed.
-            let followed: bool = connection
-                .query_row(
-                    &format!("SELECT {FOLLOWED} FROM channels WHERE id=?1"),
-                    [channel],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .ok_or(Error::NotFound)?;
+            require_channel(connection, channel)?;
+            // A refresh can finish after its channel was removed from the last list.
+            let listed = connection.query_row(
+                "SELECT EXISTS (SELECT 1 FROM list_channels WHERE channel_id=?1)",
+                [channel], |row| row.get::<_, bool>(0),
+            )?;
             let mut insert = connection.prepare_cached(
                 "INSERT INTO videos (id, channel_id, title, published_at, kind, views, views_at, duration, rss_at, api_at)
                  VALUES (?1, ?2, ?3, ?4, COALESCE(?5, 'video'), ?6, COALESCE(?7, 0), ?8, ?9, ?10)
@@ -166,7 +144,7 @@ impl Store {
                     video.kind.map(VideoKind::as_str), video.views.map(encode_views),
                     video.views.map(|_| now), video.duration, rss_at, api_at,
                 ];
-                if followed && insert.execute(values)? != 0 {
+                if listed && insert.execute(values)? != 0 {
                     new_count += 1;
                 } else {
                     update.execute(values)?;
@@ -176,15 +154,16 @@ impl Store {
         })
     }
 
-    /// Videos of followed channels never read through the API, or read more than
+    /// Videos of listed channels never read through the API, or read more than
     /// 7 days ago; never-read first, then the stalest.
     pub fn videos_needing_details(&self, now: i64, limit: usize) -> Result<Vec<String>> {
         let connection = self.lock();
-        let mut statement = connection.prepare_cached(&format!(
-            "SELECT v.id FROM videos v JOIN channels ON channels.id=v.channel_id
-             WHERE (v.api_at IS NULL OR v.api_at < ?1) AND {FOLLOWED}
-             ORDER BY v.api_at, v.id LIMIT ?2"
-        ))?;
+        let mut statement = connection.prepare_cached(
+            "SELECT v.id FROM videos v
+             WHERE (v.api_at IS NULL OR v.api_at < ?1)
+                AND EXISTS (SELECT 1 FROM list_channels WHERE channel_id=v.channel_id)
+             ORDER BY v.api_at, v.id LIMIT ?2",
+        )?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let ids = statement.query_map(params![now.saturating_sub(7 * DAY), limit], |row| {
             row.get(0)
@@ -233,7 +212,7 @@ impl Store {
                 limit,
             )?;
             connection.execute(&format!("DELETE FROM videos WHERE {stale}"), limit)?;
-            tags::prune_tags(connection)
+            Ok(())
         })
     }
 }
@@ -241,7 +220,7 @@ impl Store {
 pub(super) fn marked(connection: &Connection) -> Result<Vec<Video>> {
     read_videos(
         connection,
-        &format!("v.id IN (SELECT id FROM videos WHERE NOT ({UNMARKED}))"),
+        &format!("NOT ({UNMARKED})"),
         "ORDER BY v.id",
         &[],
     )
@@ -254,14 +233,11 @@ fn read_videos(
     arguments: &[&dyn ToSql],
 ) -> Result<Vec<Video>> {
     let sql = format!(
-        "SELECT {VIDEO_FIELDS} FROM videos v JOIN channels ON channels.id=v.channel_id WHERE {condition} {extra}"
+        "SELECT {VIDEO_FIELDS} FROM videos v JOIN channels c ON c.id=v.channel_id WHERE {condition} {extra}"
     );
     let mut statement = connection.prepare_cached(&sql)?;
-    let mut videos = statement
-        .query_map(arguments, read_video)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    tags::attach_to_videos(connection, &mut videos)?;
-    Ok(videos)
+    let videos = statement.query_map(arguments, read_video)?;
+    Ok(videos.collect::<rusqlite::Result<_>>()?)
 }
 
 fn read_video(row: &Row<'_>) -> rusqlite::Result<Video> {
@@ -279,13 +255,55 @@ fn read_video(row: &Row<'_>) -> rusqlite::Result<Video> {
         watched_at: row.get(9)?,
         hidden_at: row.get(10)?,
         later_at: row.get(11)?,
-        favorite_at: row.get(12)?,
-        tags: Vec::new(),
-        channel_tags: Vec::new(),
     })
 }
 
 // SQLite integers are signed. The feed sorts the original unsigned values in Rust.
-pub(super) fn encode_views(views: u64) -> i64 {
+fn encode_views(views: u64) -> i64 {
     views as i64
+}
+
+pub(crate) fn restore_video(connection: &Connection, video: &Video) -> Result<(bool, bool)> {
+    let owner: Option<String> = connection
+        .query_row(
+            "SELECT channel_id FROM videos WHERE id=?1",
+            [&video.id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(owner) = owner {
+        if owner != video.channel_id {
+            return Ok((false, false));
+        }
+        let restored = connection.execute(
+            "UPDATE videos SET watched_at=COALESCE(watched_at, ?2),
+                hidden_at=COALESCE(hidden_at, ?3), later_at=COALESCE(later_at, ?4)
+             WHERE id=?1 AND ((watched_at IS NULL AND ?2 IS NOT NULL)
+                OR (hidden_at IS NULL AND ?3 IS NOT NULL) OR (later_at IS NULL AND ?4 IS NOT NULL))",
+            params![video.id, video.watched_at, video.hidden_at, video.later_at],
+        )? != 0;
+        return Ok((false, restored));
+    }
+
+    let channel_created =
+        ensure_channel(connection, &video.channel_id, &video.channel_title, None)?;
+    connection.execute(
+        "INSERT INTO videos (id, channel_id, title, published_at, kind, views, views_at, duration,
+                watched_at, hidden_at, later_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            video.id,
+            video.channel_id,
+            video.title,
+            video.published_at,
+            video.kind.as_str(),
+            video.views.map(encode_views),
+            video.views_at,
+            video.duration,
+            video.watched_at,
+            video.hidden_at,
+            video.later_at
+        ],
+    )?;
+    Ok((channel_created, true))
 }

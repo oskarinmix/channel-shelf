@@ -33,12 +33,6 @@ Group channels into categories and lists, such as Science → Space. A channel c
 
 <img src="docs/images/list-light.webp" alt="The feed of the list Parks and wildlife, sorted by most viewed, in the light theme">
 
-### Favorites and tags
-
-Star the channels you don't want to miss: *Favorite channels* is one feed with all of them, and a favorite stays even when it is in no list. Star a video to keep it in *Favorite videos*.
-
-Add tags of your own to channels and videos with *Edit tags…*. Pick a tag under *Tags* to see every video that has it or comes from a channel that has it, or type `#` and the start of its name in the search box.
-
 ### Drag channels where you want them
 
 <img src="docs/images/drag.gif" alt="Dragging the channel NOAA Ocean Exploration from the list Oceans to the list Earth">
@@ -54,9 +48,8 @@ Paste handles, channel links or video links, one per line. You can also import a
 ### And also
 
 - **Watch later, watched and hidden:** videos open on YouTube in your browser, and the app remembers the last 100 you watched.
-- **Search and filters:** find a video by title, channel or tag, show only Shorts or live streams, or leave out what you already watched.
-- **Sharing:** export a list to a file, send it to a friend, and import theirs. Your favorites and tags are never in it.
-- **Backup:** save everything, including favorites, tags and the videos you marked, to one file and restore it later.
+- **Search and filters:** find a video by title, show only Shorts or live streams, or leave out what you already watched.
+- **Sharing:** export a list to a file, send it to a friend, and import theirs.
 - **Automatic refresh:** new videos arrive every 30 minutes, or when you press *Refresh*.
 - **English and Spanish**, with light and dark themes.
 

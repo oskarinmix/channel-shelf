@@ -25,19 +25,6 @@ lists and shows one combined video feed per list.
   - from the right-click menu (Move to, Cut, Copy, Paste).
 - Moving keeps the channel's videos, their marks and its sync state.
 
-## Favourites and tags
-
-- Channels and videos can be marked as favourite. Both are personal and reversible.
-- Favourite channels have one combined feed. A favourite channel is followed even when it is
-  in no list.
-- Favourite videos have their own view, which keeps them even if their channel is no longer
-  followed.
-- The user's own tags can be put on channels and videos. A tag's feed shows the videos that have
-  it and the videos of the channels that have it, each once.
-- Tag names are unique ignoring case and accents, and a leading `#` is dropped. A tag that
-  nothing uses disappears. Tags can be renamed and deleted.
-- A favourite or tagged video is never thrown away when its channel stops being followed.
-
 ## Adding channels
 
 - Paste an @handle, a channel link or a video link; several at once is allowed.
@@ -48,10 +35,7 @@ lists and shows one combined video feed per list.
 
 ## Feed
 
-- Scope: everything, a category, a list, a single channel, the favourite channels or a tag.
-  Text search within the scope.
-- Search matches titles, channel names and tags. A word starting with `#` matches only the
-  start of a tag name.
+- Scope: everything, a category, a list or a single channel. Text search within the scope.
 - Tabs: All / Videos / Shorts / Live. Shorts are included and labelled.
 - Sort: newest (default), oldest, most viewed, trending.
 - Trending = views per day since publication, only videos published in the last 30 days.
@@ -72,10 +56,9 @@ lists and shows one combined video feed per list.
 ## Sharing and backup
 
 - Export a list, a category or everything as JSON: categories, lists and channels only.
-  Never activity, favourites, tags or the API key.
+  Never activity and never the API key.
 - Import merges without creating duplicates.
-- Full backup, including activity, favourites and tags, is a separate action. It also excludes
-  the API key.
+- Full backup, including activity, is a separate action. It also excludes the API key.
 
 ## Distribution
 
