@@ -3,6 +3,7 @@
 mod add_channels;
 mod files;
 mod manage;
+mod player;
 mod settings;
 mod tags;
 
@@ -10,7 +11,9 @@ use crate::{
     i18n::Lang,
     state::{AppState, StateEvent},
 };
-use channel_shelf_core::{Channel, Result, Store, TagTarget, http::Client, share::ExportScope};
+use channel_shelf_core::{
+    Channel, Result, Store, TagTarget, Video, http::Client, share::ExportScope,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -66,6 +69,14 @@ pub fn clear_history(state: &State, window: &mut Window, cx: &mut App) {
 }
 pub fn settings(state: &State, window: &mut Window, cx: &mut App) {
     settings::open(state, window, cx);
+}
+/// Asks to accept the terms, then plays `video` in the app or in the browser.
+pub fn terms_to_play(state: &State, video: &Video, window: &mut Window, cx: &mut App) {
+    player::terms_to_play(state, video, window, cx);
+}
+/// Asks to accept the terms that a saved key waits for.
+pub fn terms_for_key(state: &State, window: &mut Window, cx: &mut App) {
+    player::terms_for_key(state, window, cx);
 }
 /// Asks where to save; `name` is the suggested file name without extension.
 pub fn export(state: &State, scope: ExportScope, name: &str, window: &mut Window, cx: &mut App) {

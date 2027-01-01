@@ -36,6 +36,8 @@ pub struct Grid {
     pub state: Entity<AppState>,
     pub shell: WeakEntity<Shell>,
     pub images: Entity<LruImageCache>,
+    /// The video last seen in the player, whose card gets the focus back.
+    pub played: Option<(String, FocusHandle)>,
 }
 
 pub fn card(video: &Video, grid: &Grid, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -152,8 +154,10 @@ pub fn card(video: &Video, grid: &Grid, window: &mut Window, cx: &mut App) -> An
                 .test_support()
                 .role(Role::Button)
                 .aria_label(video.title.clone())
-                .focusable()
-                .tab_stop(true)
+                .map(|card| match &grid.played {
+                    Some((id, focus)) if *id == video.id => card.track_focus(focus),
+                    _ => card.focusable().tab_stop(true),
+                })
                 .v_flex()
                 .size_full()
                 .rounded(RADIUS)
@@ -189,7 +193,7 @@ pub fn card(video: &Video, grid: &Grid, window: &mut Window, cx: &mut App) -> An
                         .text_color(theme.muted_foreground)
                         .text_size(px(12.))
                         .line_height(px(17.))
-                        .child(channel_line(video, theme.link))
+                        .child(channel_line(&actions, cx))
                         .child(
                             div()
                                 .id("video-metadata")
@@ -253,15 +257,35 @@ pub fn card(video: &Video, grid: &Grid, window: &mut Window, cx: &mut App) -> An
         .into_any_element()
 }
 
-/// The channel name and the video's tags, on the one line the card's fixed
-/// height has for them.
-fn channel_line(video: &Video, tag_color: Hsla) -> Div {
-    let line = div().h_flex().gap(px(6.)).child(
-        div()
-            .min_w_0()
-            .truncate()
-            .child(video.channel_title.clone()),
-    );
+/// The channel name, which leads to its videos, and the video's tags, on the one
+/// line the card's fixed height has for them.
+fn channel_line(actions: &VideoActions, cx: &App) -> Div {
+    let video = &actions.video;
+    let theme = cx.theme();
+    let (tag_color, hover_color) = (theme.link, theme.foreground);
+    let scope = &actions.state.read(cx).query.scope;
+    let here = matches!(scope, Scope::Channel(id) if *id == video.channel_id);
+    let open = actions.clone();
+    let tooltip = actions.lang.open_channel_feed();
+    // Not a Tab stop: the card's menu has the same for the keyboard.
+    let name = div()
+        .id("video-channel")
+        .test_support()
+        .min_w_0()
+        .truncate()
+        .when(!here, |name| {
+            name.role(Role::Link)
+                .aria_label(video.channel_title.clone())
+                .hover(move |style| style.text_color(hover_color).underline())
+                .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+                .on_click(move |_, window, cx| {
+                    // The rest of the card opens the video.
+                    cx.stop_propagation();
+                    open.run(VideoAction::OpenChannel, window, cx);
+                })
+        })
+        .child(video.channel_title.clone());
+    let line = div().h_flex().gap(px(6.)).child(name);
     if video.tags.is_empty() {
         return line;
     }
@@ -320,6 +344,7 @@ enum VideoAction {
     Watched,
     Later,
     Hidden,
+    OpenInBrowser,
     CopyLink,
     OpenChannel,
 }
@@ -341,6 +366,7 @@ impl VideoActions {
             .item(self.edit_tags_item())
             .item(self.favorite_channel_item(cx))
             .separator()
+            .item(self.item(VideoAction::OpenInBrowser))
             .item(self.item(VideoAction::CopyLink))
             .item(self.item(VideoAction::OpenChannel))
     }
@@ -364,6 +390,7 @@ impl VideoActions {
                 (lang.unhide_video(), IconName::Eye)
             }
             VideoAction::Hidden => (lang.hide_video(), IconName::EyeOff),
+            VideoAction::OpenInBrowser => (lang.open_in_browser(), IconName::ExternalLink),
             VideoAction::CopyLink => (lang.copy_video_link(), IconName::Link),
             VideoAction::OpenChannel => (lang.open_channel_feed(), IconName::ListVideo),
         }
@@ -438,6 +465,12 @@ impl VideoActions {
 
     fn run(&self, action: VideoAction, window: &mut Window, cx: &mut App) {
         match action {
+            VideoAction::OpenInBrowser => {
+                if is_video_id(&self.video.id) {
+                    self.state
+                        .update(cx, |state, cx| state.open_in_browser(&self.video, cx));
+                }
+            }
             VideoAction::CopyLink => {
                 if is_video_id(&self.video.id) {
                     cx.write_to_clipboard(ClipboardItem::new_string(self.video.url()));
@@ -445,10 +478,11 @@ impl VideoActions {
                 }
             }
             VideoAction::OpenChannel => {
-                let scope = Scope::Channel(self.video.channel_id.clone());
-                let title = Some(self.video.channel_title.clone());
+                let (id, title) = (&self.video.channel_id, &self.video.channel_title);
                 self.shell
-                    .update(cx, |shell, cx| shell.select_scope(scope, title, window, cx))
+                    .update(cx, |shell, cx| {
+                        shell.open_channel(id.clone(), title.clone(), window, cx)
+                    })
                     .ok();
             }
             action => {

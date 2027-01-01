@@ -192,15 +192,19 @@ impl Store {
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Deletes videos YouTube no longer returns, except those the user marked.
+    /// Deletes videos YouTube no longer returns. Those the user marked stay, without
+    /// the details that nothing will refresh.
     pub fn remove_missing(&self, videos: &[String]) -> Result<()> {
         self.write(|connection| {
             let mut unique = std::collections::HashSet::new();
             let mut delete = connection
                 .prepare_cached(&format!("DELETE FROM videos WHERE id=?1 AND {UNMARKED}"))?;
+            let mut clear = connection
+                .prepare_cached("UPDATE videos SET views=NULL, duration=NULL WHERE id=?1")?;
             for id in videos.iter().filter(|id| unique.insert(id.as_str())) {
                 require_row(connection, "SELECT 1 FROM videos WHERE id=?1", id)?;
                 delete.execute([id])?;
+                clear.execute([id])?;
             }
             Ok(())
         })
@@ -221,6 +225,7 @@ impl Store {
 
     /// Deletes unmarked videos whose API data is over 30 days old and that RSS has
     /// not refreshed since. Their channels' history is read again if a key returns.
+    /// The other videos lose what came from the API and is that old.
     pub fn purge_stale_api_data(&self, now: i64) -> Result<()> {
         let stale = format!("api_at < ?1 AND (rss_at IS NULL OR rss_at < api_at) AND {UNMARKED}");
         let limit = [now.saturating_sub(30 * DAY)];
@@ -233,6 +238,19 @@ impl Store {
                 limit,
             )?;
             connection.execute(&format!("DELETE FROM videos WHERE {stale}"), limit)?;
+            // Only the API gives durations. Version 0.2.0 restored them without
+            // `api_at`, so their age is unknown. Views newer than it came from RSS.
+            connection.execute(
+                "UPDATE videos SET views=NULL WHERE views IS NOT NULL
+                     AND (views_at < ?1 AND views_at <= api_at
+                          OR api_at IS NULL AND duration IS NOT NULL)",
+                limit,
+            )?;
+            connection.execute(
+                "UPDATE videos SET duration=NULL
+                     WHERE duration IS NOT NULL AND COALESCE(api_at, 0) < ?1",
+                limit,
+            )?;
             tags::prune_tags(connection)
         })
     }

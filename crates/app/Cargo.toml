@@ -23,3 +23,12 @@ ureq = "3"
 
 [build-dependencies]
 winresource = "0.1.34"
+
+# The embedded player only exists on Windows; elsewhere videos open in the browser.
+[target.'cfg(windows)'.dependencies]
+async-channel = "2"
+raw-window-handle = "0.6"
+url = "2"
+webview2-com = "0.39"
+windows-core = "0.62"
+wry = "0.57"

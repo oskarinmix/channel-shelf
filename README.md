@@ -23,13 +23,13 @@
 
 YouTube puts all your subscriptions in one long feed. Channel Shelf splits them up: open "Space" and you only see videos from the space channels you picked.
 
-It is a native desktop app with **no account, no telemetry and no server**. Your lists live in a file on your computer.
+It is a native desktop app with **no account needed, no telemetry and no server**. Your lists live in a file on your computer.
 
 ## Features
 
 ### One feed per list
 
-Group channels into categories and lists, such as Science → Space. A channel can be in several lists. Each list, category and channel has its own feed with videos, Shorts and live streams, sorted by newest, oldest, most viewed or trending (views per day over the last 30 days).
+Group channels into categories and lists, such as Science → Space. A channel can be in several lists. Each list, category and channel has its own feed with videos, Shorts and live streams, sorted by newest, oldest, most viewed or trending (views per day over the last 30 days). Click the name of a channel under any video to see only that channel.
 
 <img src="docs/images/list-light.webp" alt="The feed of the list Parks and wildlife, sorted by most viewed, in the light theme">
 
@@ -53,12 +53,19 @@ Paste handles, channel links or video links, one per line. You can also import a
 
 ### And also
 
-- **Watch later, watched and hidden:** videos open on YouTube in your browser, and the app remembers the last 100 you watched.
+- **Watch later, watched and hidden:** save videos for another day, and see the last 100 you watched.
 - **Search and filters:** find a video by title, channel or tag, show only Shorts or live streams, or leave out what you already watched.
 - **Sharing:** export a list to a file, send it to a friend, and import theirs. Your favorites and tags are never in it.
 - **Backup:** save everything, including favorites, tags and the videos you marked, to one file and restore it later.
+- **Compact sidebar:** shrink it to icons when you want more room for the videos.
 - **Automatic refresh:** new videos arrive every 30 minutes, or when you press *Refresh*.
 - **English and Spanish**, with light and dark themes.
+
+### Watch without leaving the app
+
+On Windows a video plays right there, next to your lists, with YouTube's own player: full screen, subtitles, audio language, quality and speed. It needs no API key, and signing in to YouTube is optional. The player is for adults: the app asks you to confirm it the first time. Some owners do not allow their videos outside YouTube; those have a button to open them in the browser.
+
+If you prefer the browser, choose it in *Settings → Player*. On macOS and Linux they always open in the browser.
 
 ### Keyboard shortcuts
 
@@ -69,9 +76,10 @@ On macOS, use Cmd instead of Ctrl.
 | `Ctrl+F` | Search |
 | `Ctrl+R` or `F5` | Refresh |
 | `Ctrl+N` | Add channels |
+| `Ctrl+B` | Compact or expand the sidebar |
 | `Ctrl+X`, `Ctrl+C`, `Ctrl+V` | Cut, copy and paste the selected channel |
 | `Page Up`, `Page Down`, `Home`, `End` | Move through the feed |
-| `Esc` | Clear the search or cancel a cut |
+| `Esc` | Leave the player, clear the search or cancel a cut |
 
 ## Install
 
@@ -111,17 +119,22 @@ Channel Shelf connects to:
 
 - YouTube and Google image servers, to read channels, videos and thumbnails
 - Google's API servers, only if you add a key
+- YouTube's player, only if you play videos in the app: YouTube, Google and advertisers can store cookies and show ads there, as on youtube.com
 - GitHub, only when you press *Check for updates*
+
+[PRIVACY.md](PRIVACY.md) has the details, and [TERMS.md](TERMS.md) the terms.
 
 When you add a channel by handle without an API key, the app reads that channel's public page once to find its ID.
 
-Your data is in one folder:
+Your library is in one folder:
 
 | System | Folder |
 |---|---|
 | Windows | `%APPDATA%\ChannelShelf\data` |
 | macOS | `~/Library/Application Support/ChannelShelf` |
 | Linux | `~/.local/share/channelshelf` |
+
+On Windows the player keeps its cookies and, if you sign in, the session of your Google account apart, in `%LOCALAPPDATA%\ChannelShelf\data\player`. *Settings → Player* deletes them.
 
 ## Build from source
 
@@ -139,6 +152,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to work on the code.
 
 ## Licence
 
-[MIT](LICENSE). The bundled Manrope font is under the [SIL Open Font License 1.1](assets/fonts/OFL.txt). Channel Shelf is not affiliated with, endorsed by or sponsored by YouTube or Google.
+[MIT](LICENSE). The bundled Manrope font is under the [SIL Open Font License 1.1](assets/fonts/OFL.txt). The "Developed with YouTube" logo belongs to Google. Channel Shelf is not affiliated with, endorsed by or sponsored by YouTube or Google.
 
 The screenshots show videos from NASA, NOAA, USGS, the U.S. Fish & Wildlife Service, the National Park Service and the U.S. National Archives. They do not imply any endorsement.

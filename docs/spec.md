@@ -6,8 +6,9 @@ lists and shows one combined video feed per list.
 ## Principles
 
 - Runs on Windows, macOS and Linux.
-- Everything is stored locally. No login, no telemetry. The app only contacts YouTube/Google
-  hosts, plus GitHub when the user presses "Check for updates".
+- Everything is stored locally. No login needed, no telemetry. The app only contacts YouTube/Google
+  hosts, plus GitHub when the user presses "Check for updates". The player is YouTube's page, which
+  also contacts advertisers.
 - Works fully without an API key. A user-supplied YouTube Data API key is optional and
   only adds capabilities. No key is ever embedded in the repository or the binaries.
 - Code, docs and default UI are in English. The UI is also available in Spanish.
@@ -24,6 +25,9 @@ lists and shows one combined video feed per list.
     This clipboard is the app's own, not the system's;
   - from the right-click menu (Move to, Cut, Copy, Paste).
 - Moving keeps the channel's videos, their marks and its sync state.
+- The sidebar can be compacted to its icons and expanded again, with its button or Ctrl+B (Cmd on
+  macOS). The app remembers it. There, categories, lists and favourites fold and unfold from their
+  right-click menu.
 
 ## Favourites and tags
 
@@ -50,6 +54,7 @@ lists and shows one combined video feed per list.
 
 - Scope: everything, a category, a list, a single channel, the favourite channels or a tag.
   Text search within the scope.
+- The name of the channel on a video opens the feed of that channel, as its row in the sidebar does.
 - Search matches titles, channel names and tags. A word starting with `#` matches only the
   start of a tag name.
 - Tabs: All / Videos / Shorts / Live. Shorts are included and labelled.
@@ -64,10 +69,23 @@ lists and shows one combined video feed per list.
 
 ## Video state (global, not per list)
 
-- Clicking a video opens it in the default browser and marks it watched.
+- Clicking a video opens it in the player or in the default browser and marks it watched.
 - Watched, hidden and watch later are independent and reversible; each has its own view.
 - The feed can hide watched videos.
 - Watched history shows the latest 100 videos and can be cleared.
+
+## Player
+
+- On Windows videos play in the place of the feed with YouTube's embedded player,
+  its controls and full screen. [The design](superpowers/specs/2026-12-31-embedded-player-design.md)
+  has the details and the reasons.
+- The browser is used when the user prefers it, on other systems, and whenever the player cannot start.
+  A video that refuses embedding says so and offers the browser.
+- The player needs no API key. The app does not check whether a video is made for kids, which YouTube's
+  rules ask for; the user confirms being an adult instead. The design explains what that means.
+- Signing in to YouTube is optional. The app never reads the account.
+- The privacy policy and the terms are accepted before the first video, sign-in or new key. A key saved
+  without accepting them, or under an older version, is not used until then: the app asks when it starts.
 
 ## Sharing and backup
 
@@ -84,7 +102,7 @@ lists and shows one combined video feed per list.
 
 ## Out of scope for v1
 
-Embedded player, notifications, background service, cloud sync, code signing.
+Notifications, background service, cloud sync, code signing.
 
 ## Technology
 

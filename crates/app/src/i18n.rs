@@ -1,7 +1,10 @@
 //! Interface language. Every string is a method, so a missing translation does
-//! not compile. Add strings to `i18n/shell.rs` or `i18n/dialogs.rs`.
+//! not compile. Add strings to the files in `i18n/`.
 
 mod dialogs;
+// Only Windows has the player.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod player;
 mod shell;
 
 use gpui_kit::{App, Global};

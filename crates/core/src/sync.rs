@@ -903,7 +903,7 @@ mod tests {
             published_at: 0,
             kind: None,
             views: None,
-            duration: None,
+            duration: Some(60),
         };
         store
             .upsert_videos(ID, &[marked], Origin::Rss, NOW)
@@ -919,6 +919,8 @@ mod tests {
         run(&http, &store, &channels, Some("k"));
         run(&http, &store, &channels, Some("k"));
         assert_eq!(requested(&http, "/videos?"), 1);
-        assert_eq!(videos(&store).len(), 1, "the user's mark keeps it");
+        let kept = videos(&store);
+        assert_eq!(kept.len(), 1, "the user's mark keeps it");
+        assert_eq!(kept[0].duration, None, "nothing would refresh it");
     }
 }

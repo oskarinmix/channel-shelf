@@ -15,6 +15,8 @@ super::strings! {
     shell_new_list_here: "New list here…", "Nueva lista aquí…";
     shell_settings: "Settings…", "Ajustes…";
     library_options: "Library options", "Opciones de biblioteca";
+    compact_sidebar: "Compact the sidebar", "Compactar la barra lateral";
+    expand_sidebar: "Expand the sidebar", "Expandir la barra lateral";
     shell_import: "Import…", "Importar…";
     shell_export: "Export…", "Exportar…";
     export_everything: "Export everything…", "Exportar todo…";

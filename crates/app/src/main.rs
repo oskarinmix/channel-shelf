@@ -7,6 +7,7 @@ mod format;
 mod i18n;
 mod images;
 mod motion;
+mod player;
 mod shell;
 mod sidebar;
 mod state;

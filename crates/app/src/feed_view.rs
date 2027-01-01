@@ -3,7 +3,7 @@ use crate::{
     i18n::Lang,
     motion,
     shell::Shell,
-    sidebar::{SIDEBAR_WIDTH, edit_channel_tags, favorite_label},
+    sidebar::{self, edit_channel_tags, favorite_label},
     video_card,
 };
 use channel_shelf_core::{FeedQuery, Scope, Sort, Tab, now};
@@ -40,9 +40,11 @@ impl Shell {
         let state = self.state.read(cx);
         let query = state.query.clone();
         let refreshing = state.refreshing;
-        let feed_width = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
-        let narrow = feed_width < 670.;
-        let gutter = if narrow { 18. } else { GRID_GUTTER };
+        let compact_sidebar = state.compact_sidebar;
+        let feed_width = feed_width(window, compact_sidebar);
+        // With a compact sidebar the logo takes some of the header's only line.
+        let logo = if compact_sidebar { 180. } else { 0. };
+        let narrow = is_narrow(feed_width - logo);
         let ready = state.loaded && self.previous_scope_feed.is_none();
         let title = self.scope_title(&query.scope, lang, cx);
         let count = state.videos.len();
@@ -134,7 +136,7 @@ impl Shell {
             .relative()
             .v_flex()
             .flex_shrink_0()
-            .px(px(gutter))
+            .px(px(gutter(feed_width)))
             .pt_5()
             .pb_3()
             .gap_3()
@@ -174,12 +176,22 @@ impl Shell {
                             .children(self.channel_tags(&query.scope, cx))
                             .child(
                                 div()
-                                    .id("video-count")
-                                    .test_support()
-                                    .aria_label(count_label.clone())
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child(count_label),
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_4()
+                                    .child(
+                                        div()
+                                            .id("video-count")
+                                            .test_support()
+                                            .aria_label(count_label.clone())
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground)
+                                            .child(count_label),
+                                    )
+                                    // A compact sidebar has no room for it.
+                                    .when(compact_sidebar, |row| {
+                                        row.child(brand::youtube(theme.is_dark(), cx))
+                                    }),
                             ),
                     )
                     .child(
@@ -232,7 +244,7 @@ impl Shell {
         let body = if !ready || count == 0 {
             self.empty_feed(ready, &query, lang, cx)
         } else {
-            self.video_grid(feed_width, gutter, lang, cx)
+            self.video_grid(feed_width, lang, cx)
         };
         div()
             .id("feed-view")
@@ -247,6 +259,17 @@ impl Shell {
                 0.35,
                 div().flex().flex_col().flex_1().min_h_0().child(body),
             ))
+    }
+
+    /// Keeps the same videos on screen when the sidebar changes its width, and with
+    /// it the number of columns.
+    pub(crate) fn keep_feed_place(&self, compact: bool, window: &Window) {
+        let handle = self.grid_scroll.0.borrow().base_handle.clone();
+        let size = |compact| GridSize::new(feed_width(window, compact));
+        let offset = -f32::from(handle.offset().y);
+        let (offset, top) = size(!compact).same_place(&size(compact), offset, self.grid_top.get());
+        self.grid_top.set(top);
+        handle.set_offset(point(px(0.), px(-offset)));
     }
 
     fn search_control(&self, lang: Lang, cx: &mut Context<Self>) -> AnyElement {
@@ -438,17 +461,13 @@ impl Shell {
         )
     }
 
-    fn video_grid(
-        &self,
-        feed_width: f32,
-        gutter: f32,
-        lang: Lang,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let available = (feed_width - gutter * 2.).max(1.);
-        let columns = (((available + COLUMN_GAP) / (MIN_CARD_WIDTH + COLUMN_GAP)) as usize).max(1);
-        let card_width = ((available - COLUMN_GAP * (columns - 1) as f32) / columns as f32).floor();
-        let row_height = video_card::height(card_width) + 20.;
+    fn video_grid(&self, feed_width: f32, lang: Lang, cx: &Context<Self>) -> AnyElement {
+        let gutter = gutter(feed_width);
+        let GridSize {
+            columns,
+            card_width,
+            row_height,
+        } = GridSize::new(feed_width);
         let videos = self.state.read(cx).videos.clone();
         let grid = video_card::Grid {
             width: card_width,
@@ -457,6 +476,7 @@ impl Shell {
             state: self.state.clone(),
             shell: cx.weak_entity(),
             images: self.images.clone(),
+            played: self.played.clone(),
         };
         let scroll = self.grid_scroll.clone();
         let last_focus = self.grid_focus.clone();
@@ -686,6 +706,57 @@ fn reveal_row(scroll: &UniformListScrollHandle, row: usize, height: Pixels) {
     handle.set_offset(point(px(0.), -offset));
 }
 
+fn feed_width(window: &Window, compact_sidebar: bool) -> f32 {
+    f32::from(window.viewport_size().width) - sidebar::width(compact_sidebar)
+}
+
+fn is_narrow(feed_width: f32) -> bool {
+    feed_width < 670.
+}
+
+fn gutter(feed_width: f32) -> f32 {
+    if is_narrow(feed_width) {
+        18.
+    } else {
+        GRID_GUTTER
+    }
+}
+
+struct GridSize {
+    columns: usize,
+    card_width: f32,
+    row_height: f32,
+}
+
+impl GridSize {
+    fn new(feed_width: f32) -> Self {
+        let available = (feed_width - gutter(feed_width) * 2.).max(1.);
+        let columns = (((available + COLUMN_GAP) / (MIN_CARD_WIDTH + COLUMN_GAP)) as usize).max(1);
+        let card_width = ((available - COLUMN_GAP * (columns - 1) as f32) / columns as f32).floor();
+        Self {
+            columns,
+            card_width,
+            row_height: video_card::height(card_width) + 20.,
+        }
+    }
+
+    /// The offset in `other` that keeps the top row of `offset`, and the video it
+    /// goes by: `top` if that row has it, so that going back and forth does not
+    /// drift, or else the first one.
+    fn same_place(&self, other: &Self, offset: f32, top: usize) -> (f32, usize) {
+        // A hair more, so that rounding cannot fall into the row before.
+        let rows = offset.max(0.) / self.row_height + 0.001;
+        let row = rows as usize;
+        let video = if top / self.columns == row {
+            top
+        } else {
+            row * self.columns
+        };
+        let rows = (video / other.columns) as f32 + rows.fract() - 0.001;
+        (rows * other.row_height, video)
+    }
+}
+
 fn revealed_offset(offset: Pixels, row: usize, height: Pixels, view: Pixels) -> Pixels {
     let edge = ((view - height) / 2.).clamp(px(0.), px(40.));
     let top = height * row as f32 - edge;
@@ -707,7 +778,7 @@ fn sort_label(sort: Sort, lang: Lang) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::revealed_offset;
+    use super::{GridSize, revealed_offset};
     use gpui_kit::px;
 
     #[test]
@@ -719,5 +790,27 @@ mod tests {
         assert_eq!(offset(700., 4), px(700.));
         // A window shorter than the row shows its top.
         assert_eq!(revealed_offset(px(0.), 3, px(200.), px(150.)), px(600.));
+    }
+
+    #[test]
+    fn the_video_at_the_top_stays_when_the_columns_change() {
+        let (wide, narrow) = (GridSize::new(1220.), GridSize::new(800.));
+        assert_eq!((wide.columns, narrow.columns), (4, 3));
+        let close = |a: f32, b: f32| assert!((a - b).abs() < 0.1, "{a} {b}");
+        // Video 12 starts row 4 of three columns and row 3 of four.
+        let (offset, top) = narrow.same_place(&wide, narrow.row_height * 4., 0);
+        close(offset, wide.row_height * 3.);
+        assert_eq!(top, 12);
+        let (offset, _) = wide.same_place(&narrow, offset + wide.row_height / 2., top);
+        close(offset, narrow.row_height * 4.5);
+        close(wide.same_place(&narrow, 0., 50).0, 0.);
+        // Video 20 starts row 5 of four columns, but no row of three.
+        let (mut offset, mut top) = (wide.row_height * 5., 0);
+        for _ in 0..3 {
+            (offset, top) = wide.same_place(&narrow, offset, top);
+            close(offset, narrow.row_height * 6.);
+            (offset, top) = narrow.same_place(&wide, offset, top);
+            close(offset, wide.row_height * 5.);
+        }
     }
 }

@@ -228,7 +228,7 @@ impl AddChannels {
         cx.notify();
 
         let state = self.state.clone();
-        let api_key = state.read(cx).api_key.clone();
+        let api_key = state.read(cx).usable_key();
         let prepare = state
             .read(cx)
             .background(move |store, _| destination.lists(store));
@@ -313,7 +313,7 @@ impl AddChannels {
 
     fn run_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_owned();
-        let Some(api_key) = self.state.read(cx).api_key.clone() else {
+        let Some(api_key) = self.state.read(cx).usable_key() else {
             return;
         };
         if self.searching || query.is_empty() {
@@ -519,6 +519,9 @@ impl AddChannels {
                     .overflow_y_scroll()
                     .child(v_flex().gap_2().p_1().children(rows)),
             )
+            .when(self.found.is_some(), |this| {
+                this.child(h_flex().child(crate::brand::youtube(cx.theme().is_dark(), cx)))
+            })
     }
 
     fn render_lines(&self, cx: &App) -> Stateful<Div> {
@@ -582,7 +585,7 @@ impl Render for AddChannels {
         let lang = Lang::get(cx);
         let no_lists = self.has_no_lists(cx);
         let library = self.state.read(cx).library.clone();
-        let has_key = self.state.read(cx).api_key.is_some();
+        let has_key = self.state.read(cx).usable_key().is_some();
 
         v_flex()
             .gap_4()

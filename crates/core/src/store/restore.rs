@@ -101,8 +101,8 @@ pub(crate) fn restore_video(connection: &Connection, video: &Video) -> Result<(b
         ensure_channel(connection, &video.channel_id, &video.channel_title, None)?;
     connection.execute(
         "INSERT INTO videos (id, channel_id, title, published_at, kind, views, views_at, duration,
-                watched_at, hidden_at, later_at, favorite_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                watched_at, hidden_at, later_at, favorite_at, api_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             video.id,
             video.channel_id,
@@ -116,6 +116,8 @@ pub(crate) fn restore_video(connection: &Connection, video: &Video) -> Result<(b
             video.hidden_at,
             video.later_at,
             video.favorite_at,
+            // Only the API gives durations, and its data expires.
+            video.duration.map(|_| video.views_at),
         ],
     )?;
     let tags_restored = restore_tags(connection, TagTarget::Video(video.id.clone()), &video.tags)?;

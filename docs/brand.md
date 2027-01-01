@@ -11,6 +11,7 @@ A small TV and two books on a shelf: the TV is the channel, the shelf is the lis
 | `assets/brand/symbol.svg` | Symbol alone. The app tints it |
 | `assets/brand/logo-dark.svg`, `logo-light.svg` | Symbol and name, for dark and light backgrounds |
 | `assets/brand/icon.svg` | App icon. The PNG, ICO and ICNS files come from it, with a larger symbol at 48 px and below |
+| `assets/brand/developed-with-youtube-*.png` | YouTube's logo, not ours: [its rules](https://developers.google.com/youtube/terms/branding-guidelines) ask for it where its content shows. The official files without their margin. At least 20 px tall, free space around, linked to YouTube, never redrawn |
 
 The name is written "Channel Shelf".
 

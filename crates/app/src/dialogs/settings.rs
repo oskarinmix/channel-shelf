@@ -28,6 +28,7 @@ struct Settings {
     checking: bool,
     update: Option<Result<Update>>,
     _key_changes: Subscription,
+    _state_changes: Subscription,
 }
 
 pub(super) fn open(state: &State, window: &mut Window, cx: &mut App) {
@@ -47,6 +48,7 @@ pub(super) fn open(state: &State, window: &mut Window, cx: &mut App) {
             checking: false,
             update: None,
             _key_changes: changes,
+            _state_changes: cx.observe(state, |_, _, cx| cx.notify()),
         }
     });
     show(view, 520., window, cx);
@@ -63,6 +65,13 @@ impl Settings {
             self.key_status = Some(KeyStatus::Failed(message));
             cx.notify();
             return;
+        }
+        if !self.state.read(cx).terms_accepted {
+            let view = cx.weak_entity();
+            let again = move |window: &mut Window, cx: &mut App| {
+                view.update(cx, |view, cx| view.test_key(window, cx)).ok();
+            };
+            return player::terms(&self.state, again, window, cx);
         }
         self.testing = true;
         self.key_status = None;
@@ -175,7 +184,8 @@ impl Settings {
     }
 
     fn render_key(&self, lang: Lang, cx: &mut Context<Self>) -> Div {
-        let saved = self.state.read(cx).api_key.is_some();
+        let state = self.state.read(cx);
+        let (saved, waiting) = (state.api_key.is_some(), state.key_waits_for_terms());
         let status = self.key_status.as_ref().map(|status| match status {
             KeyStatus::Saved => success(lang.api_key_works(), cx),
             KeyStatus::Removed => success(lang.api_key_removed(), cx),
@@ -195,6 +205,19 @@ impl Settings {
             )
             .when(saved, |this| {
                 this.child(div().text_sm().child(lang.api_key_saved()))
+            })
+            .when(waiting, |this| {
+                this.child(hint(lang.terms_key_waits(), cx)).child(
+                    h_flex().child(
+                        Button::new("review-terms")
+                            .outline()
+                            .small()
+                            .label(lang.terms_review())
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                terms_for_key(&view.state, window, cx)
+                            })),
+                    ),
+                )
             })
             .child(Input::new(&self.key).mask_toggle())
             .child(
@@ -292,6 +315,7 @@ impl Settings {
                     ),
             )
             .children(outcome)
+            .child(player::links(lang))
             .child(hint(
                 format!("{} · {}", lang.licence(), lang.not_affiliated()),
                 cx,
@@ -299,7 +323,7 @@ impl Settings {
     }
 }
 
-fn section(title: &'static str, cx: &App) -> Div {
+pub(super) fn section(title: &'static str, cx: &App) -> Div {
     v_flex()
         .gap_2()
         .pt_3()
@@ -338,6 +362,7 @@ impl Render for Settings {
         v_flex()
             .gap_3()
             .child(self.render_general(lang, cx))
+            .children(player::section(&self.state, lang, cx))
             .child(self.render_key(lang, cx))
             .child(self.render_data(lang, cx))
             .child(self.render_updates(lang, cx))

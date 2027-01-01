@@ -23,7 +23,7 @@ Tests never use the network. To try the real YouTube sources by hand:
 cargo run -p channel-shelf-core --example live_check -- @letsgetrusty
 ```
 
-To use a separate data folder while developing, set `CHANNEL_SHELF_DATA` to its path.
+To use a separate data folder while developing, set `CHANNEL_SHELF_DATA` to its path. The player then keeps its own data in `player` inside it.
 
 ## Translations
 

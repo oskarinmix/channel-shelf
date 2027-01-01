@@ -1,6 +1,10 @@
 //! Application state. Owns the store and runs every slow call off the UI thread.
 
-use crate::{i18n::Lang, transfer::ChannelRef};
+use crate::{
+    i18n::Lang,
+    player::{self, Conditions, Deletion, Notice, OpenIn, Route, Target},
+    transfer::ChannelRef,
+};
 use channel_shelf_core::{
     self as core, Category, Channel, FeedQuery, Result, Scope, Sort, Store, Tag, Video,
     http::Client, store::Transfer, sync::RefreshReport,
@@ -16,6 +20,14 @@ pub mod keys {
     pub const THEME: &str = "theme";
     pub const SORT: &str = "sort";
     pub const HIDE_WATCHED: &str = "hide_watched";
+    pub const COMPACT_SIDEBAR: &str = "compact_sidebar";
+    pub const OPEN_IN: &str = "open_in";
+    /// The version of our terms that was accepted.
+    pub const PLAYER_TERMS: &str = "player_terms";
+    /// A sign-in ended well once. Says nothing about the session now.
+    pub const PLAYER_SIGNED_IN: &str = "player_signed_in";
+    /// The player's data has to be deleted before the player is used again.
+    pub const PLAYER_DELETE: &str = "player_delete";
 }
 
 /// `System` follows the operating system.
@@ -69,6 +81,12 @@ pub enum StateEvent {
         list: String,
         result: Result<bool>,
     },
+    Player(Notice),
+    ShowPlayer(Target),
+    PausePlayer,
+    ClosePlayer,
+    /// This video can play in the app once the user accepts the terms.
+    AskTerms(Video),
 }
 
 pub struct AppState {
@@ -90,7 +108,14 @@ pub struct AppState {
     /// Another refresh was requested while one was running; holds its `manual`.
     refresh_again: Option<bool>,
     pub theme: ThemeChoice,
+    /// The sidebar shows only icons.
+    pub compact_sidebar: bool,
     pub api_key: Option<String>,
+    pub open_in: OpenIn,
+    pub terms_accepted: bool,
+    /// Only decides how the player loads; the session may have ended since.
+    pub signed_in: bool,
+    pub deletion: Deletion,
     feed_task: Option<Task<()>>,
     _timer: Task<()>,
 }
@@ -116,7 +141,12 @@ impl AppState {
         };
         query.hide_watched = setting(keys::HIDE_WATCHED).as_deref() == Some("1");
         let theme = ThemeChoice::from_code(&setting(keys::THEME).unwrap_or_default());
+        let compact_sidebar = setting(keys::COMPACT_SIDEBAR).is_some();
         let api_key = setting(keys::API_KEY);
+        let open_in = OpenIn::from_code(&setting(keys::OPEN_IN).unwrap_or_default());
+        let terms_accepted = setting(keys::PLAYER_TERMS).as_deref() == Some(player::TERMS_VERSION);
+        let signed_in = setting(keys::PLAYER_SIGNED_IN).is_some();
+        let delete = setting(keys::PLAYER_DELETE).is_some();
 
         let timer = cx.spawn(async move |this, cx| {
             loop {
@@ -140,12 +170,20 @@ impl AppState {
             refreshing: None,
             refresh_again: None,
             theme,
+            compact_sidebar,
             api_key,
+            open_in,
+            terms_accepted,
+            signed_in,
+            deletion: Deletion::None,
             feed_task: None,
             _timer: timer,
         };
         this.reload(cx);
         this.refresh(false, cx);
+        if delete {
+            this.delete_player_data(false, cx);
+        }
         this
     }
 
@@ -282,7 +320,7 @@ impl AppState {
         cx.notify();
 
         let progress = Arc::new(std::sync::Mutex::new((0, 0)));
-        let api_key = self.api_key.clone();
+        let api_key = self.usable_key();
         let work = self.background({
             let progress = progress.clone();
             move |store, http| {
@@ -351,11 +389,129 @@ impl AppState {
         );
     }
 
-    /// Opens the video in the default browser and marks it watched.
+    /// Opens the video where the user wants it, or where it can be.
     pub fn open_video(&mut self, video: &Video, cx: &mut Context<Self>) {
+        let route = player::route(Conditions {
+            support: player::support(),
+            open_in: self.open_in,
+            terms_accepted: self.terms_accepted,
+            deletion: self.deletion,
+        });
+        match route {
+            Route::Terms => cx.emit(StateEvent::AskTerms(video.clone())),
+            // A video that cannot be embedded says so in the player.
+            Route::Player => self.play(video.clone(), cx),
+            Route::Browser => self.open_in_browser(video, cx),
+        }
+    }
+
+    fn play(&mut self, video: Video, cx: &mut Context<Self>) {
+        self.mark_watched(&video, cx);
+        cx.emit(StateEvent::ShowPlayer(Target::Video(Box::new(video))));
+    }
+
+    /// Opens the video in the default browser and marks it watched.
+    pub fn open_in_browser(&mut self, video: &Video, cx: &mut Context<Self>) {
+        cx.emit(StateEvent::PausePlayer);
         cx.open_url(&video.url());
+        self.mark_watched(video, cx);
+    }
+
+    fn mark_watched(&mut self, video: &Video, cx: &mut Context<Self>) {
         let id = video.id.clone();
         self.change(move |store| store.set_watched(&id, true, core::now()), cx);
+    }
+
+    /// The player could not start. `video` is what it should have played.
+    pub fn player_failed(&mut self, video: Option<&Video>, cx: &mut Context<Self>) {
+        if let Some(video) = video {
+            self.open_in_browser(video, cx);
+        }
+        cx.emit(StateEvent::Player(Notice::CannotStart));
+    }
+
+    pub fn set_open_in(&mut self, open_in: OpenIn, cx: &mut Context<Self>) {
+        self.open_in = open_in;
+        self.save_setting(keys::OPEN_IN, Some(open_in.code().into()), cx);
+        cx.notify();
+    }
+
+    /// The saved key, once the user has accepted the terms. YouTube does not allow
+    /// using its API before that.
+    pub fn usable_key(&self) -> Option<String> {
+        self.api_key.clone().filter(|_| self.terms_accepted)
+    }
+
+    /// A key saved under older terms, or before there were any, is not in use.
+    pub fn key_waits_for_terms(&self) -> bool {
+        self.api_key.is_some() && !self.terms_accepted
+    }
+
+    pub fn accept_terms(&mut self, cx: &mut Context<Self>) {
+        let waiting = self.key_waits_for_terms();
+        self.terms_accepted = true;
+        self.save_setting(keys::PLAYER_TERMS, Some(player::TERMS_VERSION.into()), cx);
+        if waiting {
+            self.refresh(false, cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens Google's sign-in page in the player.
+    pub fn sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.deletion == Deletion::None {
+            cx.emit(StateEvent::ShowPlayer(Target::SignIn));
+        }
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn sign_in_finished(&mut self, cx: &mut Context<Self>) {
+        self.signed_in = true;
+        self.save_setting(keys::PLAYER_SIGNED_IN, Some("1".into()), cx);
+        cx.emit(StateEvent::Player(Notice::SignInFinished));
+        cx.notify();
+    }
+
+    /// Closes the player and deletes its cookies, session and cache. Until that
+    /// works, videos open in the browser. `asked` when the user wants to know.
+    pub fn delete_player_data(&mut self, asked: bool, cx: &mut Context<Self>) {
+        if self.deletion == Deletion::Running {
+            return;
+        }
+        self.deletion = Deletion::Running;
+        cx.emit(StateEvent::ClosePlayer);
+        cx.notify();
+        let work = self.background(|store, _| {
+            // First, so that closing the app now does not cancel it.
+            store.set_setting(keys::PLAYER_DELETE, Some("1"))?;
+            let deleted = player::delete_data();
+            if deleted {
+                store.set_setting(keys::PLAYER_SIGNED_IN, None)?;
+                store.set_setting(keys::PLAYER_DELETE, None)?;
+            }
+            Ok::<_, core::Error>(deleted)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            this.update(cx, |this, cx| {
+                let deleted = matches!(result, Ok(true));
+                if deleted {
+                    this.signed_in = false;
+                    this.deletion = Deletion::None;
+                } else {
+                    this.deletion = Deletion::Pending;
+                }
+                match result {
+                    Err(error) => cx.emit(StateEvent::Failed(error)),
+                    Ok(_) if !asked => {}
+                    Ok(true) => cx.emit(StateEvent::Player(Notice::DataDeleted)),
+                    Ok(false) => cx.emit(StateEvent::Player(Notice::DeletionPending)),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn save_setting(&self, key: &'static str, value: Option<String>, cx: &mut Context<Self>) {
@@ -379,6 +535,12 @@ impl AppState {
         self.theme = theme;
         self.save_setting(keys::THEME, Some(theme.code().into()), cx);
         theme.apply(window, cx);
+    }
+
+    pub fn set_compact_sidebar(&mut self, compact: bool, cx: &mut Context<Self>) {
+        self.compact_sidebar = compact;
+        self.save_setting(keys::COMPACT_SIDEBAR, compact.then(|| "1".into()), cx);
+        cx.notify();
     }
 
     /// Stores or removes the key and refreshes, so its extra data arrives.

@@ -786,6 +786,32 @@ mod tests {
     }
 
     #[test]
+    fn restored_api_details_expire_like_the_others() {
+        const DAY: i64 = 86_400;
+        let store = Store::open_in_memory().unwrap();
+        let mut from_api = marked_video(V, A);
+        from_api["views_at"] = json!(NOW);
+        let mut from_rss = marked_video(W, A);
+        from_rss["views_at"] = json!(NOW);
+        from_rss["duration"] = json!(null);
+        import(
+            &store,
+            &backup_file(json!([from_api, from_rss])).to_string(),
+        )
+        .unwrap();
+        let details = || {
+            let mut videos = store.feed(&FeedQuery::new(Scope::Watched), NOW).unwrap();
+            videos.sort_by(|a, b| a.id.cmp(&b.id));
+            let details = videos.iter().map(|video| (video.views, video.duration));
+            details.collect::<Vec<_>>()
+        };
+        store.purge_stale_api_data(NOW + 29 * DAY).unwrap();
+        assert_eq!(details(), [(Some(30), Some(3)), (Some(30), None)]);
+        store.purge_stale_api_data(NOW + 31 * DAY).unwrap();
+        assert_eq!(details(), [(None, None), (Some(30), None)]);
+    }
+
+    #[test]
     fn imports_merge_folded_names_and_skip_invalid_channels() {
         let store = Store::open_in_memory().unwrap();
         let category = store.create_category("Programación").unwrap();

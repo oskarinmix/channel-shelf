@@ -20,6 +20,8 @@ out-dir = "dist"
 installer-mode = "currentUser"
 installer-icon = "assets/icon.ico"
 languages = ["English", "Spanish"]
+# The uninstaller offers to delete these, unticked. Never the library.
+appdata-paths = ["$LOCALAPPDATA\\ChannelShelf\\data\\player"]
 
 [macos]
 # Ad hoc: without any signature, macOS calls a downloaded app damaged.

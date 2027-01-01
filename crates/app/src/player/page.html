@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Channel Shelf</title>
+<style>
+  html, body, #player { margin: 0; border: 0; width: 100%; height: 100%; background: #000; display: block; overflow: hidden }
+  /* YouTube chooses the quality by the player's size in real pixels. The app zooms a small
+     page in, and this undoes it on screen: a dense screen for YouTube, the same size for the eye. */
+  #player {
+    width: calc(100% * var(--zoom, 1)); height: calc(100% * var(--zoom, 1));
+    transform: scale(calc(1 / var(--zoom, 1))); transform-origin: 0 0;
+  }
+</style>
+<div id="player"></div>
+<script>
+  const query = new URLSearchParams(location.search);
+  // The load number lets the app ignore what the previous video still sends.
+  const say = message => window.chrome.webview.postMessage(`${query.get('load')} ${message}`);
+  let player;
+  let scale = Number(query.get('scale'));
+  function fit() {
+    document.documentElement.style.setProperty('--zoom', devicePixelRatio / scale);
+  }
+  addEventListener('resize', fit);
+  fit();
+  function pause() { player?.pauseVideo?.(); }
+  function onYouTubeIframeAPIReady() {
+    player = new YT.Player('player', {
+      width: '100%',
+      height: '100%',
+      videoId: query.get('video'),
+      playerVars: {
+        autoplay: Number(query.get('autoplay')),
+        hl: query.get('hl'),
+        playsinline: 1,
+        origin: location.origin,
+      },
+      events: {
+        onReady: () => say('ready'),
+        onStateChange: event => say(`state ${event.data}`),
+        onError: event => say(`error ${event.data}`),
+        onAutoplayBlocked: () => say('blocked'),
+      },
+    });
+  }
+</script>
+<script src="https://www.youtube.com/iframe_api"></script>

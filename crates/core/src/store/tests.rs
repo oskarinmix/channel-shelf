@@ -856,8 +856,11 @@ fn source_aging_and_missing_items_respect_marks_and_rss() {
     let fresh = video(1, None);
     let stale = video(2, None);
     let rss_after_api = video(3, None);
-    let marked = video(4, None);
-    let no_api = video(5, None);
+    let mut marked = video(4, None);
+    marked.views = Some(7);
+    marked.duration = Some(60);
+    let mut no_api = video(5, None);
+    no_api.views = Some(5);
     let cutoff = video(6, None);
     let orphan = video(7, None);
     store
@@ -913,6 +916,8 @@ fn source_aging_and_missing_items_respect_marks_and_rss() {
         Err(Error::NotFound)
     ));
     assert_eq!(videos(&store, Scope::All).len(), 5);
+    let kept = &videos(&store, Scope::Watched)[0];
+    assert_eq!((kept.views, kept.duration), (None, None));
 
     store
         .remove_missing(&[
@@ -927,6 +932,11 @@ fn source_aging_and_missing_items_respect_marks_and_rss() {
         Err(Error::NotFound)
     ));
     assert_eq!(videos(&store, Scope::All).len(), 4);
+
+    // Views that came from RSS stay.
+    store.purge_stale_api_data(NOW + 31 * DAY).unwrap();
+    let from_rss = videos(&store, Scope::All);
+    assert!(from_rss.iter().any(|video| video.views == Some(5)));
 }
 
 #[test]
