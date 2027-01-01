@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "channel-shelf"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -1138,7 +1138,7 @@ dependencies = [
 
 [[package]]
 name = "channel-shelf-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "csv",
  "jiff 0.2.46",

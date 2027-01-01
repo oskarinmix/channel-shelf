@@ -2,7 +2,7 @@
 # THIRD_PARTY_LICENSES.txt first.
 name = "channel-shelf"
 product-name = "Channel Shelf"
-version = "0.2.0"
+version = "0.3.0"
 identifier = "io.github.oskarinmix.ChannelShelf"
 description = "Organise YouTube channels into lists and browse one feed per list."
 homepage = "https://github.com/oskarinmix/channel-shelf"
